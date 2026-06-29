@@ -1,0 +1,147 @@
+import { z } from "zod";
+import { McpServerInstance } from "../core/types.js";
+import { getDbPool, executeMcpQuery } from "../utils/db.js";
+import { withErrorHandling, ToolExecutionError } from "../core/errors.js";
+
+/**
+ * Đăng ký các tools xử lý SQL Server vào MCP Server
+ */
+export function registerSqlServerTools(mcp: McpServerInstance) {
+  const { server } = mcp;
+
+  // 1. TOOL: GET SCHEMA (Bảng & Cột)
+  server.registerTool(
+    "get_database_schema",
+    { description: "Get the schema of all tables and columns in the database. Use this to understand the structure before querying." },
+    withErrorHandling("get_database_schema", async () => {
+      const pool = await getDbPool();
+      const result = await pool.request().query(`
+        SELECT 
+            t.name AS TableName,
+            c.name AS ColumnName,
+            ty.name AS DataType
+        FROM sys.tables t
+        INNER JOIN sys.columns c ON t.object_id = c.object_id
+        INNER JOIN sys.types ty ON c.user_type_id = ty.user_type_id
+        ORDER BY t.name, c.column_id;
+      `);
+
+      const schema: Record<string, any[]> = {};
+      result.recordset.forEach((row) => {
+        if (!schema[row.TableName]) schema[row.TableName] = [];
+        schema[row.TableName].push({ column: row.ColumnName, type: row.DataType });
+      });
+
+      return {
+        content: [{ type: "text" as const, text: JSON.stringify(schema, null, 2) }],
+      };
+    })
+  );
+
+  // 2. TOOL: GET STORED PROCEDURES
+  server.registerTool(
+    "get_stored_procedures",
+    { description: "List all stored procedures and their parameters in the database." },
+    withErrorHandling("get_stored_procedures", async () => {
+      const query = `
+        SELECT 
+            p.name AS ProcedureName,
+            param.name AS ParameterName,
+            t.name AS DataType
+        FROM sys.procedures p
+        LEFT JOIN sys.parameters param ON p.object_id = param.object_id
+        LEFT JOIN sys.types t ON param.user_type_id = t.user_type_id
+        ORDER BY p.name, param.parameter_id;
+      `;
+      
+      const pool = await getDbPool();
+      const result = await pool.request().query(query);
+      const procedures: Record<string, any[]> = {};
+      
+      result.recordset.forEach((row) => {
+        if (!procedures[row.ProcedureName]) procedures[row.ProcedureName] = [];
+        if (row.ParameterName) {
+          procedures[row.ProcedureName].push({ param: row.ParameterName, type: row.DataType });
+        }
+      });
+
+      return { content: [{ type: "text" as const, text: JSON.stringify(procedures, null, 2) }] };
+    })
+  );
+
+  // 3. TOOL: GET TRIGGERS
+  server.registerTool(
+    "get_triggers",
+    { description: "List all triggers in the database and the tables they belong to." },
+    withErrorHandling("get_triggers", async () => {
+      const query = `
+        SELECT 
+            tr.name AS TriggerName,
+            t.name AS TableName,
+            te.type_desc AS EventType
+        FROM sys.triggers tr
+        INNER JOIN sys.tables t ON tr.parent_id = t.object_id
+        INNER JOIN sys.trigger_events te ON tr.object_id = te.object_id
+        ORDER BY t.name, tr.name;
+      `;
+      return await executeMcpQuery(query, 100);
+    })
+  );
+
+  // 4. TOOL: READ-ONLY QUERY (SELECT)
+  server.registerTool(
+    "execute_read_only_query",
+    { 
+      description: "Execute a READ-ONLY SQL query (SELECT) to fetch data.",
+      inputSchema: { query: z.string().describe("The SQL SELECT query to execute") }
+    },
+    withErrorHandling("execute_read_only_query", async ({ query }) => {
+      const upperQuery = query.trim().toUpperCase();
+      if (
+        upperQuery.includes("INSERT ") || upperQuery.includes("UPDATE ") ||
+        upperQuery.includes("DELETE ") || upperQuery.includes("DROP ") ||
+        upperQuery.includes("TRUNCATE ") || upperQuery.includes("ALTER ") ||
+        upperQuery.includes("EXEC ")
+      ) {
+        throw new ToolExecutionError("execute_read_only_query", "SECURITY ERROR: Only SELECT queries are permitted here.");
+      }
+      return await executeMcpQuery(query);
+    })
+  );
+
+  // 5. TOOL: WRITE QUERY (CRUD - INSERT, UPDATE, DELETE)
+  server.registerTool(
+    "execute_write_query",
+    {
+      description: "Execute a WRITE SQL query (INSERT, UPDATE, DELETE). DDL commands (DROP, TRUNCATE, ALTER) are BLOCKED.",
+      inputSchema: { query: z.string().describe("The SQL INSERT, UPDATE, or DELETE query to execute") }
+    },
+    withErrorHandling("execute_write_query", async ({ query }) => {
+      const upperQuery = query.trim().toUpperCase();
+      // Block DDL for safety
+      if (
+        upperQuery.includes("DROP ") || upperQuery.includes("TRUNCATE ") || 
+        upperQuery.includes("ALTER ") || upperQuery.includes("CREATE ")
+      ) {
+        throw new ToolExecutionError("execute_write_query", "SECURITY ERROR: DDL queries (DROP, TRUNCATE, ALTER, CREATE) are NOT permitted.");
+      }
+      return await executeMcpQuery(query);
+    })
+  );
+
+  // 6. TOOL: EXECUTE STORED PROCEDURE
+  server.registerTool(
+    "execute_stored_procedure",
+    {
+      description: "Execute a stored procedure by name. Use the syntax: EXEC procedure_name @param1='value1', @param2='value2'",
+      inputSchema: { query: z.string().describe("The EXEC query to run the stored procedure") }
+    },
+    withErrorHandling("execute_stored_procedure", async ({ query }) => {
+      const upperQuery = query.trim().toUpperCase();
+      if (!upperQuery.startsWith("EXEC ") && !upperQuery.startsWith("EXECUTE ")) {
+        throw new ToolExecutionError("execute_stored_procedure", "ERROR: Query must start with EXEC or EXECUTE.");
+      }
+      return await executeMcpQuery(query);
+    })
+  );
+}
