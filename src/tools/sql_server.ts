@@ -3,9 +3,38 @@ import { McpServerInstance } from "../core/types.js";
 import { getDbPool, executeMcpQuery } from "../utils/db.js";
 import { withErrorHandling, ToolExecutionError } from "../core/errors.js";
 
-/**
- * Đăng ký các tools xử lý SQL Server vào MCP Server
- */
+// Word-boundary match — prevents bypass via tab/newline (e.g. "INSERT\tINTO")
+function hasKeyword(sql: string, ...keywords: string[]): boolean {
+  return keywords.some(kw => new RegExp(`\\b${kw}\\b`).test(sql));
+}
+
+// Semicolon-based stacked statement detection (SELECT 1; DROP TABLE ...)
+// No SQL parser — semicolons inside string literals are a known false-positive; acceptable tradeoff
+function hasMultipleStatements(sql: string): boolean {
+  const withoutTrailing = sql.replace(/;\s*$/, "");
+  return withoutTrailing.includes(";");
+}
+
+// System stored procedures that can escape the DB sandbox or escalate privileges
+const BLOCKED_SYSTEM_SPS = [
+  "XP_CMDSHELL",        // shell command execution
+  "XP_REGREAD",         // Windows registry read
+  "XP_REGWRITE",        // Windows registry write
+  "XP_REGDELETEKEY",
+  "XP_REGDELETEVALUE",
+  "XP_SERVICECONTROL",  // start/stop Windows services
+  "XP_NTSEC_ENUMDOMAINS",
+  "SP_CONFIGURE",       // change server config (e.g. enable xp_cmdshell)
+  "SP_ADDLOGIN",        // add SQL Server login
+  "SP_ADDSRVROLEMEMBER",
+  "SP_ADDROLE",
+  "SP_ADDROLEMEMBER",
+  "SP_OACREATE",        // OLE Automation — arbitrary COM object execution
+  "SP_OAMETHOD",
+  "SP_OASETPROPERTY",
+  "SP_OAGETPROPERTY",
+];
+
 export function registerSqlServerTools(mcp: McpServerInstance) {
   const { server } = mcp;
 
@@ -16,7 +45,7 @@ export function registerSqlServerTools(mcp: McpServerInstance) {
     withErrorHandling("get_database_schema", async () => {
       const pool = await getDbPool();
       const result = await pool.request().query(`
-        SELECT 
+        SELECT
             t.name AS TableName,
             c.name AS ColumnName,
             ty.name AS DataType
@@ -44,7 +73,7 @@ export function registerSqlServerTools(mcp: McpServerInstance) {
     { description: "List all stored procedures and their parameters in the database." },
     withErrorHandling("get_stored_procedures", async () => {
       const query = `
-        SELECT 
+        SELECT
             p.name AS ProcedureName,
             param.name AS ParameterName,
             t.name AS DataType
@@ -53,11 +82,11 @@ export function registerSqlServerTools(mcp: McpServerInstance) {
         LEFT JOIN sys.types t ON param.user_type_id = t.user_type_id
         ORDER BY p.name, param.parameter_id;
       `;
-      
+
       const pool = await getDbPool();
       const result = await pool.request().query(query);
       const procedures: Record<string, any[]> = {};
-      
+
       result.recordset.forEach((row) => {
         if (!procedures[row.ProcedureName]) procedures[row.ProcedureName] = [];
         if (row.ParameterName) {
@@ -75,7 +104,7 @@ export function registerSqlServerTools(mcp: McpServerInstance) {
     { description: "List all triggers in the database and the tables they belong to." },
     withErrorHandling("get_triggers", async () => {
       const query = `
-        SELECT 
+        SELECT
             tr.name AS TriggerName,
             t.name AS TableName,
             te.type_desc AS EventType
@@ -91,20 +120,25 @@ export function registerSqlServerTools(mcp: McpServerInstance) {
   // 4. TOOL: READ-ONLY QUERY (SELECT)
   server.registerTool(
     "execute_read_only_query",
-    { 
+    {
       description: "Execute a READ-ONLY SQL query (SELECT) to fetch data.",
       inputSchema: { query: z.string().describe("The SQL SELECT query to execute") }
     },
     withErrorHandling("execute_read_only_query", async ({ query }) => {
-      const upperQuery = query.trim().toUpperCase();
-      if (
-        upperQuery.includes("INSERT ") || upperQuery.includes("UPDATE ") ||
-        upperQuery.includes("DELETE ") || upperQuery.includes("DROP ") ||
-        upperQuery.includes("TRUNCATE ") || upperQuery.includes("ALTER ") ||
-        upperQuery.includes("EXEC ")
-      ) {
-        throw new ToolExecutionError("execute_read_only_query", "SECURITY ERROR: Only SELECT queries are permitted here.");
+      const upper = query.trim().toUpperCase();
+
+      if (hasMultipleStatements(upper)) {
+        throw new ToolExecutionError("execute_read_only_query", "Multiple SQL statements are not permitted.");
       }
+
+      if (hasKeyword(upper, "INSERT", "UPDATE", "DELETE", "DROP", "TRUNCATE", "ALTER", "EXEC", "EXECUTE")) {
+        throw new ToolExecutionError("execute_read_only_query", "Only SELECT queries are permitted here.");
+      }
+
+      if (hasKeyword(upper, "GRANT", "REVOKE", "DENY")) {
+        throw new ToolExecutionError("execute_read_only_query", "DCL statements (GRANT, REVOKE, DENY) are not permitted.");
+      }
+
       return await executeMcpQuery(query);
     })
   );
@@ -113,18 +147,20 @@ export function registerSqlServerTools(mcp: McpServerInstance) {
   server.registerTool(
     "execute_write_query",
     {
-      description: "Execute a WRITE SQL query (INSERT, UPDATE, DELETE). DDL commands (DROP, TRUNCATE, ALTER) are BLOCKED.",
+      description: "Execute a WRITE SQL query (INSERT, UPDATE, DELETE). DDL, DCL, and EXEC commands are BLOCKED.",
       inputSchema: { query: z.string().describe("The SQL INSERT, UPDATE, or DELETE query to execute") }
     },
     withErrorHandling("execute_write_query", async ({ query }) => {
-      const upperQuery = query.trim().toUpperCase();
-      // Block DDL for safety
-      if (
-        upperQuery.includes("DROP ") || upperQuery.includes("TRUNCATE ") || 
-        upperQuery.includes("ALTER ") || upperQuery.includes("CREATE ")
-      ) {
-        throw new ToolExecutionError("execute_write_query", "SECURITY ERROR: DDL queries (DROP, TRUNCATE, ALTER, CREATE) are NOT permitted.");
+      const upper = query.trim().toUpperCase();
+
+      if (hasMultipleStatements(upper)) {
+        throw new ToolExecutionError("execute_write_query", "Multiple SQL statements are not permitted.");
       }
+
+      if (hasKeyword(upper, "DROP", "TRUNCATE", "ALTER", "CREATE", "EXEC", "EXECUTE", "GRANT", "REVOKE", "DENY")) {
+        throw new ToolExecutionError("execute_write_query", "DDL, DCL, and EXEC queries are not permitted.");
+      }
+
       return await executeMcpQuery(query);
     })
   );
@@ -137,10 +173,16 @@ export function registerSqlServerTools(mcp: McpServerInstance) {
       inputSchema: { query: z.string().describe("The EXEC query to run the stored procedure") }
     },
     withErrorHandling("execute_stored_procedure", async ({ query }) => {
-      const upperQuery = query.trim().toUpperCase();
-      if (!upperQuery.startsWith("EXEC ") && !upperQuery.startsWith("EXECUTE ")) {
-        throw new ToolExecutionError("execute_stored_procedure", "ERROR: Query must start with EXEC or EXECUTE.");
+      const upper = query.trim().toUpperCase();
+
+      if (!upper.startsWith("EXEC ") && !upper.startsWith("EXECUTE ")) {
+        throw new ToolExecutionError("execute_stored_procedure", "Query must start with EXEC or EXECUTE.");
       }
+
+      if (BLOCKED_SYSTEM_SPS.some(sp => hasKeyword(upper, sp))) {
+        throw new ToolExecutionError("execute_stored_procedure", "This system stored procedure is not permitted.");
+      }
+
       return await executeMcpQuery(query);
     })
   );
