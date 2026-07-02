@@ -1,0 +1,63 @@
+services:
+  mssql:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    container_name: mcp_server_mssql
+    restart: unless-stopped
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD}
+    volumes:
+      - mssql_data:/var/opt/mssql
+    healthcheck:
+      test: ["CMD-SHELL", "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -Q 'SELECT 1' || /opt/mssql-tools/bin/sqlcmd -S localhost -U sa -P \"$$MSSQL_SA_PASSWORD\" -Q 'SELECT 1'"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+  mcp_server:
+    image: ${DOCKER_USERNAME}/mcp-server:latest
+    container_name: mcp_server
+    restart: unless-stopped
+    depends_on:
+      mssql:
+        condition: service_healthy
+    networks:
+      - default
+      - app-net
+    ports:
+      # Chỉ bind localhost để tự test qua SSH tunnel — KHÔNG dùng host port 3008
+      # vì slack-be đã chiếm port đó (socket-gateway). Traffic thật từ slack-be
+      # đi qua app-net bằng tên container "mcp_server".
+      - "127.0.0.1:3018:3008"
+    environment:
+      PORT: 3008
+
+      DB_SERVER: mssql
+      DB_USER: sa
+      DB_PASSWORD: ${MSSQL_SA_PASSWORD}
+      DB_NAME: ${DB_NAME:-AgentSampleDB}
+      DB_PORT: 1433
+
+      MCP_AUTH_BASE_URL: ${MCP_AUTH_BASE_URL:-http://mcp_auth:3009}
+      MCP_AUTH_CLIENT_ID: ${MCP_AUTH_CLIENT_ID}
+      MCP_AUTH_CLIENT_SECRET: ${MCP_AUTH_CLIENT_SECRET}
+
+      # Phải khớp MCP_SERVER_INTERNAL_API_KEY bên slack-be
+      MCP_SERVER_INTERNAL_API_KEY: ${MCP_SERVER_INTERNAL_API_KEY}
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3008/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+volumes:
+  mssql_data:
+
+networks:
+  default:
+  # Mạng chung với slack-be + mcp_auth trên cùng VPS — tạo 1 lần bằng
+  # `docker network create app-net` trước khi deploy lần đầu.
+  app-net:
+    external: true

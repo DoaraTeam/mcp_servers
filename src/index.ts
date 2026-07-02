@@ -16,7 +16,11 @@ async function bootstrap() {
   // const mcp = createStdioMcpServer({ name: "sql_server_agent", version: "1.0.0" });
 
   // 3. Chuẩn Streamable HTTP (Sài cho mcp-inspector via HTTP)
-  const mcp = createStreamableHttpServer({ name: "sql_server_agent", version: "1.0.0", port: 3008 });
+  const mcp = createStreamableHttpServer({
+    name: "sql_server_agent",
+    version: "1.0.0",
+    port: Number(process.env.PORT) || 3008,
+  });
 
   // Đăng ký các Tools
   registerSqlServerTools(mcp);
