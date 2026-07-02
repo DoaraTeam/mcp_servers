@@ -2,7 +2,7 @@ import "dotenv/config";
 import { createMcpServer as createHttpMcpServer } from "./core/http_standard/index.js";
 import { createStdioMcpServer } from "./core/stdio_standard/index.js";
 import { createStreamableHttpServer } from "./core/streamable_http_standard/index.js";
-import { registerSqlServerTools } from "./tools/sql_server.js";
+import { registerSqlServerTools } from "./tools/sql_server/sql_server.js";
 
 async function bootstrap() {
   console.log("🚀 Starting SQL Server MCP Agent...\n");

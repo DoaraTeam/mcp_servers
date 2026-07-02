@@ -67,13 +67,13 @@ export class NotFoundError extends McpError {
 /**
  * Wrap an async function with error handling
  */
-export function withErrorHandling<TArgs, TResult>(
+export function withErrorHandling<TArgs, TExtra, TResult>(
   toolName: string,
-  handler: (args: TArgs) => Promise<TResult>
-): (args: TArgs) => Promise<TResult | { content: Array<{ type: "text"; text: string }>; isError: boolean }> {
-  return async (args: TArgs) => {
+  handler: (args: TArgs, extra: TExtra) => Promise<TResult>
+): (args: TArgs, extra: TExtra) => Promise<TResult | { content: Array<{ type: "text"; text: string }>; isError: boolean }> {
+  return async (args: TArgs, extra: TExtra) => {
     try {
-      return await handler(args);
+      return await handler(args, extra);
     } catch (error) {
       if (error instanceof McpError) {
         return error.toResponse();

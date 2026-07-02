@@ -1,8 +1,29 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import express from "express";
+import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
+import express, { type RequestHandler, type Request } from "express";
 import type { ProviderConfig, McpServerInstance } from "../types.js";
 import { randomUUID } from "crypto";
+
+// Chặn gọi /mcp trực tiếp từ ngoài (không qua slack-be) — bắt buộc có shared
+// secret + owner_id, gắn vào req.auth để tool handler lấy qua extra.authInfo.extra.ownerId.
+const verifyInternalCaller: RequestHandler = (req: Request & { auth?: AuthInfo }, res, next) => {
+  const apiKey = req.headers["x-internal-api-key"];
+  const expected = process.env.MCP_SERVER_INTERNAL_API_KEY;
+  if (!expected || apiKey !== expected) {
+    res.status(401).json({ error: "Unauthorized" });
+    return;
+  }
+
+  const ownerId = req.headers["x-owner-id"];
+  req.auth = {
+    token: String(apiKey),
+    clientId: "slack-be",
+    scopes: [],
+    extra: typeof ownerId === "string" ? { ownerId } : {},
+  };
+  next();
+};
 
 export function createStreamableHttpServer(config: ProviderConfig): McpServerInstance {
   const server = new McpServer({
@@ -17,7 +38,7 @@ export function createStreamableHttpServer(config: ProviderConfig): McpServerIns
     app.use((_req, res, next) => {
       res.header("Access-Control-Allow-Origin", "*");
       res.header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
-      res.header("Access-Control-Allow-Headers", "Content-Type, Accept, Mcp-Session-Id");
+      res.header("Access-Control-Allow-Headers", "Content-Type, Accept, Mcp-Session-Id, X-Internal-Api-Key, X-Owner-Id");
       if (_req.method === "OPTIONS") { res.sendStatus(200); return; }
       next();
     });
@@ -29,7 +50,7 @@ export function createStreamableHttpServer(config: ProviderConfig): McpServerIns
     await server.connect(transport);
 
     // Streamable HTTP: POST to init + send messages, GET to open SSE stream (needs session)
-    app.all("/mcp", async (req, res) => {
+    app.all("/mcp", verifyInternalCaller, async (req, res) => {
       await transport.handleRequest(req, res, req.body);
     });
 

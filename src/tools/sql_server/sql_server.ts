@@ -1,7 +1,10 @@
 import { z } from "zod";
-import { McpServerInstance } from "../core/types.js";
-import { getDbPool, executeMcpQuery } from "../utils/db.js";
-import { withErrorHandling, ToolExecutionError } from "../core/errors.js";
+import { McpServerInstance } from "../../core/types.js";
+import { getDbPool, executeMcpQuery } from "./utils/db.js";
+import { withErrorHandling, ToolExecutionError } from "../../core/errors.js";
+import { withAuthContext } from "../../core/with-auth-context.js";
+
+const PROVIDER = "sql_server";
 
 // Word-boundary match — prevents bypass via tab/newline (e.g. "INSERT\tINTO")
 function hasKeyword(sql: string, ...keywords: string[]): boolean {
@@ -41,9 +44,12 @@ export function registerSqlServerTools(mcp: McpServerInstance) {
   // 1. TOOL: GET SCHEMA (Bảng & Cột)
   server.registerTool(
     "get_database_schema",
-    { description: "Get the schema of all tables and columns in the database. Use this to understand the structure before querying." },
-    withErrorHandling("get_database_schema", async () => {
-      const pool = await getDbPool();
+    {
+      description: "Get the schema of all tables and columns in the database. Use this to understand the structure before querying.",
+      inputSchema: {},
+    },
+    withErrorHandling("get_database_schema", withAuthContext(PROVIDER, async (_args: unknown, connectionConfig) => {
+      const pool = await getDbPool(connectionConfig);
       const result = await pool.request().query(`
         SELECT
             t.name AS TableName,
@@ -64,14 +70,17 @@ export function registerSqlServerTools(mcp: McpServerInstance) {
       return {
         content: [{ type: "text" as const, text: JSON.stringify(schema, null, 2) }],
       };
-    })
+    }))
   );
 
   // 2. TOOL: GET STORED PROCEDURES
   server.registerTool(
     "get_stored_procedures",
-    { description: "List all stored procedures and their parameters in the database." },
-    withErrorHandling("get_stored_procedures", async () => {
+    {
+      description: "List all stored procedures and their parameters in the database.",
+      inputSchema: {},
+    },
+    withErrorHandling("get_stored_procedures", withAuthContext(PROVIDER, async (_args: unknown, connectionConfig) => {
       const query = `
         SELECT
             p.name AS ProcedureName,
@@ -83,7 +92,7 @@ export function registerSqlServerTools(mcp: McpServerInstance) {
         ORDER BY p.name, param.parameter_id;
       `;
 
-      const pool = await getDbPool();
+      const pool = await getDbPool(connectionConfig);
       const result = await pool.request().query(query);
       const procedures: Record<string, any[]> = {};
 
@@ -95,14 +104,17 @@ export function registerSqlServerTools(mcp: McpServerInstance) {
       });
 
       return { content: [{ type: "text" as const, text: JSON.stringify(procedures, null, 2) }] };
-    })
+    }))
   );
 
   // 3. TOOL: GET TRIGGERS
   server.registerTool(
     "get_triggers",
-    { description: "List all triggers in the database and the tables they belong to." },
-    withErrorHandling("get_triggers", async () => {
+    {
+      description: "List all triggers in the database and the tables they belong to.",
+      inputSchema: {},
+    },
+    withErrorHandling("get_triggers", withAuthContext(PROVIDER, async (_args: unknown, connectionConfig) => {
       const query = `
         SELECT
             tr.name AS TriggerName,
@@ -113,8 +125,8 @@ export function registerSqlServerTools(mcp: McpServerInstance) {
         INNER JOIN sys.trigger_events te ON tr.object_id = te.object_id
         ORDER BY t.name, tr.name;
       `;
-      return await executeMcpQuery(query, 100);
-    })
+      return await executeMcpQuery(query, 100, connectionConfig);
+    }))
   );
 
   // 4. TOOL: READ-ONLY QUERY (SELECT)
@@ -122,9 +134,11 @@ export function registerSqlServerTools(mcp: McpServerInstance) {
     "execute_read_only_query",
     {
       description: "Execute a READ-ONLY SQL query (SELECT) to fetch data.",
-      inputSchema: { query: z.string().describe("The SQL SELECT query to execute") }
+      inputSchema: {
+        query: z.string().describe("The SQL SELECT query to execute"),
+      },
     },
-    withErrorHandling("execute_read_only_query", async ({ query }) => {
+    withErrorHandling("execute_read_only_query", withAuthContext(PROVIDER, async ({ query }: { query: string }, connectionConfig) => {
       const upper = query.trim().toUpperCase();
 
       if (hasMultipleStatements(upper)) {
@@ -139,8 +153,8 @@ export function registerSqlServerTools(mcp: McpServerInstance) {
         throw new ToolExecutionError("execute_read_only_query", "DCL statements (GRANT, REVOKE, DENY) are not permitted.");
       }
 
-      return await executeMcpQuery(query);
-    })
+      return await executeMcpQuery(query, 50, connectionConfig);
+    }))
   );
 
   // 5. TOOL: WRITE QUERY (CRUD - INSERT, UPDATE, DELETE)
@@ -148,9 +162,11 @@ export function registerSqlServerTools(mcp: McpServerInstance) {
     "execute_write_query",
     {
       description: "Execute a WRITE SQL query (INSERT, UPDATE, DELETE). DDL, DCL, and EXEC commands are BLOCKED.",
-      inputSchema: { query: z.string().describe("The SQL INSERT, UPDATE, or DELETE query to execute") }
+      inputSchema: {
+        query: z.string().describe("The SQL INSERT, UPDATE, or DELETE query to execute"),
+      },
     },
-    withErrorHandling("execute_write_query", async ({ query }) => {
+    withErrorHandling("execute_write_query", withAuthContext(PROVIDER, async ({ query }: { query: string }, connectionConfig) => {
       const upper = query.trim().toUpperCase();
 
       if (hasMultipleStatements(upper)) {
@@ -161,8 +177,8 @@ export function registerSqlServerTools(mcp: McpServerInstance) {
         throw new ToolExecutionError("execute_write_query", "DDL, DCL, and EXEC queries are not permitted.");
       }
 
-      return await executeMcpQuery(query);
-    })
+      return await executeMcpQuery(query, 50, connectionConfig);
+    }))
   );
 
   // 6. TOOL: EXECUTE STORED PROCEDURE
@@ -170,9 +186,11 @@ export function registerSqlServerTools(mcp: McpServerInstance) {
     "execute_stored_procedure",
     {
       description: "Execute a stored procedure by name. Use the syntax: EXEC procedure_name @param1='value1', @param2='value2'",
-      inputSchema: { query: z.string().describe("The EXEC query to run the stored procedure") }
+      inputSchema: {
+        query: z.string().describe("The EXEC query to run the stored procedure"),
+      },
     },
-    withErrorHandling("execute_stored_procedure", async ({ query }) => {
+    withErrorHandling("execute_stored_procedure", withAuthContext(PROVIDER, async ({ query }: { query: string }, connectionConfig) => {
       const upper = query.trim().toUpperCase();
 
       if (!upper.startsWith("EXEC ") && !upper.startsWith("EXECUTE ")) {
@@ -183,7 +201,7 @@ export function registerSqlServerTools(mcp: McpServerInstance) {
         throw new ToolExecutionError("execute_stored_procedure", "This system stored procedure is not permitted.");
       }
 
-      return await executeMcpQuery(query);
-    })
+      return await executeMcpQuery(query, 50, connectionConfig);
+    }))
   );
 }
