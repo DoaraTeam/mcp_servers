@@ -1,0 +1,132 @@
+# mcp_server (SQL Server MCP Agent)
+
+MCP (Model Context Protocol) server cung cấp bộ tool để 1 LLM (Gemini, Claude...) tự khám phá schema và chạy truy vấn trên SQL Server, thông qua chuẩn MCP thay vì tự viết tích hợp riêng cho từng LLM.
+
+Server này **không tự giữ credential SQL Server của người dùng** — mỗi lần chạy tool, nó tự gọi [`mcp_auth`](../mcp_auth) để lấy credential thật theo `owner_id` của người gọi. Đây là điểm quan trọng nhất cần hiểu trước khi đọc code, xem [Xác thực & credential](#xác-thực--credential) bên dưới.
+
+## Cài đặt
+
+```bash
+npm install
+cp .env.example .env   # xem mẫu ở phần Biến môi trường bên dưới
+npm run dev             # chạy bằng tsx, có hot reload
+```
+
+```bash
+npm run build   # tsc → dist/
+npm start        # chạy bản build
+```
+
+## Biến môi trường
+
+```bash
+# DB mặc định — chỉ dùng khi KHÔNG có owner nào connect qua mcp_auth
+# (VD lúc dev local, test nhanh không qua flow credential thật)
+DB_SERVER=localhost
+DB_USER=sa
+DB_PASSWORD=123456Aa
+DB_NAME=AgentSampleDB
+DB_PORT=1433
+
+# mcp_server tự đăng ký làm 1 "app" riêng trong mcp_auth để tự lấy credential
+# theo owner_id — đăng ký bằng cách gọi POST /apps {name:"mcp_server"} (admin
+# ApiKey) trên instance mcp_auth, lấy client_id/client_secret bỏ vào đây
+MCP_AUTH_BASE_URL=
+MCP_AUTH_CLIENT_ID=
+MCP_AUTH_CLIENT_SECRET=
+
+# Shared secret giữa slack-be <-> mcp_server — chặn ai đó gọi thẳng /mcp từ
+# ngoài mà không qua slack-be (tránh mạo danh owner_id người khác). PHẢI
+# giống hệt giá trị MCP_SERVER_INTERNAL_API_KEY bên slack-be.
+MCP_SERVER_INTERNAL_API_KEY=
+```
+
+## Kiến trúc
+
+```
+src/
+  index.ts                       # bootstrap — chọn transport, đăng ký tool, start server
+  core/
+    types.ts                     # ProviderConfig, McpServerInstance, ToolDefinition
+    errors.ts                    # McpError + subclass, withErrorHandling() wrapper
+    with-auth-context.ts         # withAuthContext() — tự inject credential vào tool handler
+    mcp-auth-client.ts           # gọi mcp_auth lấy credential theo (ownerId, provider), cache 5'
+    streamable_http_standard/    # transport dùng thật (slack-be dùng cái này)
+    http_standard/                # transport REST thường — chỉ để test bằng Postman
+    stdio_standard/               # transport stdio — dùng với mcp-inspector, Cursor, Windsurf
+  tools/
+    sql_server/
+      sql_server.ts               # đăng ký 6 tool SQL Server
+      utils/db.ts                  # pool connection, cache theo hash config
+  scripts/seed.ts                 # seed dữ liệu mẫu cho DB test
+```
+
+### Transport nào dùng khi nào
+
+Chỉnh trong `src/index.ts` (uncomment 1 trong 3 dòng):
+
+| Transport | Dùng khi | Có auth theo owner không? |
+|---|---|---|
+| `createStreamableHttpServer` | **Production** — slack-be gọi qua đây | Có — bắt buộc `X-Internal-Api-Key` + `X-Owner-Id` |
+| `createHttpMcpServer` | Test tay bằng Postman | Không |
+| `createStdioMcpServer` | Gắn vào mcp-inspector / Cursor / Windsurf để dev/debug tool | Không (dùng thẳng `.env` mặc định) |
+
+Chỉ transport Streamable HTTP có middleware xác thực + inject owner context — 2 transport còn lại chỉ để dev cục bộ, không có khái niệm nhiều owner.
+
+## Xác thực & credential
+
+Đây là phần khác biệt nhất so với 1 MCP server SQL thông thường — **mỗi user dùng SQL Server riêng của họ**, server không hardcode 1 connection string chung.
+
+```
+slack-be                          mcp_server                         mcp_auth
+   │  POST /mcp                      │                                   │
+   │  Header:                        │                                   │
+   │   X-Internal-Api-Key: <secret>  │                                   │
+   │   X-Owner-Id: <userId>          │                                   │
+   ├─────────────────────────────────▶                                   │
+   │                        middleware xác thực secret,                  │
+   │                        gắn ownerId vào AuthInfo.extra                │
+   │                                  │                                   │
+   │                        tool handler chạy, withAuthContext()          │
+   │                        đọc ownerId từ AuthInfo (KHÔNG phải args)     │
+   │                                  │  GET /credentials/sql_server      │
+   │                                  │  /by-owner?owner_id=...           │
+   │                                  │  (Basic auth riêng của mcp_server)│
+   │                                  ├───────────────────────────────────▶
+   │                                  │        trả về connectionConfig    │
+   │                                  ◀───────────────────────────────────┤
+   │                        cache 5 phút theo (ownerId, provider)         │
+   │                        → connect SQL Server bằng config đó           │
+```
+
+**Vì sao `ownerId` không nằm trong tool arguments?** MCP SDK tự validate/strip mọi field không khai báo trong `inputSchema` của tool — nếu nhét `ownerId` vào args thì (a) nó sẽ bị strip mất nếu không khai báo, và (b) nếu khai báo thì LLM sẽ *thấy* field đó trong function-calling schema, có thể tự ý điền linh tinh. Giải pháp: gắn `ownerId` vào `AuthInfo.extra` (extension point chính thức của MCP SDK) qua middleware ở tầng transport — tool handler đọc qua tham số `extra`, hoàn toàn tách biệt khỏi `args` mà LLM nhìn thấy.
+
+**mcp_server hoàn toàn không lưu trữ credential nào** — mỗi lần cần, nó tự hỏi `mcp_auth` (Basic auth bằng `client_id`/`client_secret` riêng của chính nó, khác với client mà `slack-be` dùng), cache kết quả trong RAM 5 phút rồi bỏ. Không có credential nào persist ở phía server này.
+
+**Không có `X-Owner-Id`** (gọi trực tiếp, không qua slack-be, hoặc thiếu `X-Internal-Api-Key`)? Middleware trả `401` ngay ở tầng HTTP, tool handler không bao giờ chạy tới.
+
+## Tool đang có (provider `sql_server`)
+
+Tất cả tool dưới đây đều tự động lấy `connectionConfig` qua `withAuthContext` — không cần (và không thể) truyền tay.
+
+| Tool | Input | Mô tả |
+|---|---|---|
+| `get_database_schema` | *(không có)* | Liệt kê toàn bộ bảng + cột + kiểu dữ liệu |
+| `get_stored_procedures` | *(không có)* | Liệt kê stored procedure + tham số |
+| `get_triggers` | *(không có)* | Liệt kê trigger + bảng + loại event |
+| `execute_read_only_query` | `query: string` | Chạy `SELECT` — chặn nếu có `INSERT/UPDATE/DELETE/DROP/ALTER/EXEC`, chặn multi-statement (`;`), chặn `GRANT/REVOKE/DENY` |
+| `execute_write_query` | `query: string` | Chạy `INSERT/UPDATE/DELETE` — chặn DDL/DCL/EXEC, chặn multi-statement |
+| `execute_stored_procedure` | `query: string` | Chạy `EXEC proc_name @param=...` — chặn stored procedure hệ thống nguy hiểm (`xp_cmdshell`, `sp_configure`, `sp_OACreate`...) |
+
+Mọi query đều giới hạn số dòng trả về (`maxRows`, mặc định 50) để không tràn context của LLM.
+
+### Thêm tool mới
+
+1. Tạo file trong `src/tools/<provider>/`, viết hàm `register<X>Tools(mcp)` theo mẫu `sql_server.ts`.
+2. Nếu tool cần connect ra 1 hệ thống khác (không phải SQL Server) có credential theo owner, bọc handler bằng `withAuthContext(providerName, handler)` — `handler` nhận `(args, connectionConfig)`.
+3. Gọi `register<X>Tools(mcp)` trong `src/index.ts`.
+4. Không cần sửa gì ở `slack-be` để tool mới hiện ra — `McpClientService.getTools()` bên đó tự discover qua `listTools()` (cache 5 phút).
+
+## Connection pooling
+
+`utils/db.ts` cache 1 connection pool cho mỗi config khác nhau (hash SHA-256 của config) — nhiều owner dùng SQL Server khác nhau sẽ có pool riêng, owner dùng chung 1 config (hiếm khi, VD demo) thì dùng chung pool.
