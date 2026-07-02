@@ -6,7 +6,9 @@ const log = createLogger({ module: "db" });
 
 export interface ConnectionConfigInput {
   host?: string;
-  port?: number;
+  // Credential submit qua form (FE) luôn là string — mssql/tedious lại bắt
+  // buộc port phải là number, nên phải nhận cả 2 rồi ép kiểu ở buildConfig.
+  port?: number | string;
   user?: string;
   password?: string;
   database?: string;
@@ -18,7 +20,7 @@ function buildConfig(override?: ConnectionConfigInput) {
     password: override?.password ?? process.env.DB_PASSWORD ?? "YourStrong@Passw0rd",
     server: override?.host ?? process.env.DB_SERVER ?? "localhost",
     database: override?.database ?? process.env.DB_NAME ?? "master",
-    port: override?.port ?? parseInt(process.env.DB_PORT || "1433"),
+    port: Number(override?.port ?? process.env.DB_PORT ?? 1433),
     options: {
       encrypt: false,
       trustServerCertificate: true,
