@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { McpServerInstance } from "../../core/types.js";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { getDbPool, executeMcpQuery } from "./utils/db.js";
 import { withErrorHandling, ToolExecutionError } from "../../core/errors.js";
 import { withAuthContext } from "../../core/with-auth-context.js";
@@ -38,9 +38,7 @@ const BLOCKED_SYSTEM_SPS = [
   "SP_OAGETPROPERTY",
 ];
 
-export function registerSqlServerTools(mcp: McpServerInstance) {
-  const { server } = mcp;
-
+export function registerSqlServerTools(server: McpServer) {
   // 1. TOOL: GET SCHEMA (Bảng & Cột)
   server.registerTool(
     "get_database_schema",

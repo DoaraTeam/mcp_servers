@@ -2,7 +2,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
 import express, { type RequestHandler, type Request } from "express";
-import type { ProviderConfig, McpServerInstance } from "../types.js";
+import type { ProviderConfig } from "../types.js";
 import { randomUUID } from "crypto";
 
 // Chặn gọi /mcp trực tiếp từ ngoài (không qua slack-be) — bắt buộc có shared
@@ -25,11 +25,19 @@ const verifyInternalCaller: RequestHandler = (req: Request & { auth?: AuthInfo }
   next();
 };
 
-export function createStreamableHttpServer(config: ProviderConfig): McpServerInstance {
-  const server = new McpServer({
-    name: config.name,
-    version: config.version,
-  });
+/**
+ * MCP SDK: 1 Server chỉ được `connect()` với đúng 1 transport tại 1 thời điểm
+ * (`Protocol.connect()` throw nếu gọi 2 lần) — nên KHÔNG thể dùng chung 1
+ * transport cho nhiều client. Streamable HTTP là stateful theo session
+ * (header `Mcp-Session-Id`), nên mỗi session mới phải có 1 cặp
+ * McpServer + StreamableHTTPServerTransport riêng, lưu theo sessionId để
+ * request sau của cùng session tái sử dụng đúng transport đó.
+ */
+export function createStreamableHttpServer(
+  config: ProviderConfig,
+  registerTools: (server: McpServer) => void,
+): { start: () => Promise<void> } {
+  const sessions = new Map<string, StreamableHTTPServerTransport>();
 
   async function start(): Promise<void> {
     const app = express();
@@ -43,14 +51,33 @@ export function createStreamableHttpServer(config: ProviderConfig): McpServerIns
       next();
     });
 
-    const transport = new StreamableHTTPServerTransport({
-      sessionIdGenerator: () => randomUUID(),
-    });
-
-    await server.connect(transport);
-
-    // Streamable HTTP: POST to init + send messages, GET to open SSE stream (needs session)
     app.all("/mcp", verifyInternalCaller, async (req, res) => {
+      const sessionIdHeader = req.headers["mcp-session-id"];
+      const existing = typeof sessionIdHeader === "string" ? sessions.get(sessionIdHeader) : undefined;
+
+      let transport: StreamableHTTPServerTransport;
+      if (existing) {
+        transport = existing;
+      } else {
+        const server = new McpServer({ name: config.name, version: config.version });
+        registerTools(server);
+
+        transport = new StreamableHTTPServerTransport({
+          sessionIdGenerator: () => randomUUID(),
+          onsessioninitialized: (sessionId) => {
+            sessions.set(sessionId, transport);
+          },
+          onsessionclosed: (sessionId) => {
+            sessions.delete(sessionId);
+          },
+        });
+        transport.onclose = () => {
+          if (transport.sessionId) sessions.delete(transport.sessionId);
+        };
+
+        await server.connect(transport);
+      }
+
       await transport.handleRequest(req, res, req.body);
     });
 
@@ -67,5 +94,5 @@ export function createStreamableHttpServer(config: ProviderConfig): McpServerIns
     });
   }
 
-  return { server, start };
+  return { start };
 }
