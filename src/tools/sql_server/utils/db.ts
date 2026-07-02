@@ -1,5 +1,8 @@
 import sql from "mssql";
 import { createHash } from "crypto";
+import { createLogger } from "../../../core/logger.js";
+
+const log = createLogger({ module: "db" });
 
 export interface ConnectionConfigInput {
   host?: string;
@@ -40,7 +43,17 @@ export async function getDbPool(connectionConfig?: ConnectionConfigInput) {
   const cacheKey = configCacheKey(config);
 
   if (!pools.has(cacheKey)) {
-    pools.set(cacheKey, sql.connect(config));
+    // KHÔNG log password — chỉ log các field không nhạy cảm để trace connection nào đang mở.
+    log.info({ host: config.server, port: config.port, database: config.database, user: config.user }, "Creating new SQL Server connection pool");
+
+    const poolPromise = sql.connect(config).catch((err) => {
+      // Không cache promise bị reject — nếu không, mọi lần gọi sau sẽ nhận
+      // lại đúng cái lỗi cũ mãi mãi, kể cả khi sự cố (VD DB tạm mất kết nối) đã hết.
+      pools.delete(cacheKey);
+      log.error({ err, host: config.server, database: config.database }, "Failed to connect to SQL Server");
+      throw err;
+    });
+    pools.set(cacheKey, poolPromise);
   }
   return pools.get(cacheKey)!;
 }

@@ -28,9 +28,11 @@ DB_PASSWORD=123456Aa
 DB_NAME=AgentSampleDB
 DB_PORT=1433
 
-# mcp_server tự đăng ký làm 1 "app" riêng trong mcp_auth để tự lấy credential
-# theo owner_id — đăng ký bằng cách gọi POST /apps {name:"mcp_server"} (admin
-# ApiKey) trên instance mcp_auth, lấy client_id/client_secret bỏ vào đây
+# mcp_auth lưu credential theo khoá (appId, ownerId, provider) — PHẢI dùng
+# ĐÚNG client_id/client_secret mà slack-be dùng để submit credential (app
+# "slack-be" trong mcp_auth). KHÔNG tự đăng ký 1 app "mcp_server" riêng —
+# app khác nhau sẽ không nhìn thấy credential của nhau, dẫn tới luôn báo
+# "chưa kết nối" dù Settings hiện đã kết nối.
 MCP_AUTH_BASE_URL=
 MCP_AUTH_CLIENT_ID=
 MCP_AUTH_CLIENT_SECRET=
@@ -39,6 +41,9 @@ MCP_AUTH_CLIENT_SECRET=
 # ngoài mà không qua slack-be (tránh mạo danh owner_id người khác). PHẢI
 # giống hệt giá trị MCP_SERVER_INTERNAL_API_KEY bên slack-be.
 MCP_SERVER_INTERNAL_API_KEY=
+
+# debug | info (mặc định) | warn | error | fatal — pino log level
+LOG_LEVEL=info
 ```
 
 ## Kiến trúc
@@ -48,7 +53,8 @@ src/
   index.ts                       # bootstrap — chọn transport, đăng ký tool, start server
   core/
     types.ts                     # ProviderConfig, McpServerInstance, ToolDefinition
-    errors.ts                    # McpError + subclass, withErrorHandling() wrapper
+    logger.ts                    # pino logger — createLogger({module}) cho từng file
+    errors.ts                    # McpError + subclass, withErrorHandling() wrapper (log start/complete/error mỗi tool)
     with-auth-context.ts         # withAuthContext() — tự inject credential vào tool handler
     mcp-auth-client.ts           # gọi mcp_auth lấy credential theo (ownerId, provider), cache 5'
     streamable_http_standard/    # transport dùng thật (slack-be dùng cái này)
@@ -91,7 +97,9 @@ slack-be                          mcp_server                         mcp_auth
    │                        đọc ownerId từ AuthInfo (KHÔNG phải args)     │
    │                                  │  GET /credentials/sql_server      │
    │                                  │  /by-owner?owner_id=...           │
-   │                                  │  (Basic auth riêng của mcp_server)│
+   │                                  │  (Basic auth — dùng chung client_id│
+   │                                  │  /secret app "slack-be" trong     │
+   │                                  │  mcp_auth, không phải app riêng)  │
    │                                  ├───────────────────────────────────▶
    │                                  │        trả về connectionConfig    │
    │                                  ◀───────────────────────────────────┤
@@ -101,7 +109,7 @@ slack-be                          mcp_server                         mcp_auth
 
 **Vì sao `ownerId` không nằm trong tool arguments?** MCP SDK tự validate/strip mọi field không khai báo trong `inputSchema` của tool — nếu nhét `ownerId` vào args thì (a) nó sẽ bị strip mất nếu không khai báo, và (b) nếu khai báo thì LLM sẽ *thấy* field đó trong function-calling schema, có thể tự ý điền linh tinh. Giải pháp: gắn `ownerId` vào `AuthInfo.extra` (extension point chính thức của MCP SDK) qua middleware ở tầng transport — tool handler đọc qua tham số `extra`, hoàn toàn tách biệt khỏi `args` mà LLM nhìn thấy.
 
-**mcp_server hoàn toàn không lưu trữ credential nào** — mỗi lần cần, nó tự hỏi `mcp_auth` (Basic auth bằng `client_id`/`client_secret` riêng của chính nó, khác với client mà `slack-be` dùng), cache kết quả trong RAM 5 phút rồi bỏ. Không có credential nào persist ở phía server này.
+**mcp_server hoàn toàn không lưu trữ credential nào** — mỗi lần cần, nó tự hỏi `mcp_auth` bằng **đúng `client_id`/`client_secret` mà `slack-be` dùng** (vì mcp_auth lưu credential theo `(appId, ownerId, provider)` — app khác nhau sẽ không thấy credential của nhau), cache kết quả trong RAM 5 phút rồi bỏ. Không có credential nào persist ở phía server này.
 
 **Không có `X-Owner-Id`** (gọi trực tiếp, không qua slack-be, hoặc thiếu `X-Internal-Api-Key`)? Middleware trả `401` ngay ở tầng HTTP, tool handler không bao giờ chạy tới.
 

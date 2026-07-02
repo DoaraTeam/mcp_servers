@@ -1,6 +1,9 @@
 import { getAuthContextByProvider } from "./mcp-auth-client.js";
 import { AuthenticationError } from "./errors.js";
+import { createLogger } from "./logger.js";
 import type { ConnectionConfigInput } from "../tools/sql_server/utils/db.js";
+
+const log = createLogger({ module: "auth-context" });
 
 interface ToolCallExtra {
   authInfo?: {
@@ -20,6 +23,7 @@ export function withAuthContext<TArgs, TResult>(
   return async (args: TArgs, extra: ToolCallExtra) => {
     const ownerId = extra?.authInfo?.extra?.["ownerId"] as string | undefined;
     if (!ownerId) {
+      log.warn({ provider }, "Tool call missing ownerId in AuthInfo.extra");
       throw new AuthenticationError("Thiếu owner context — request phải đi qua kênh nội bộ đã xác thực");
     }
     const connectionConfig = await getAuthContextByProvider(ownerId, provider);

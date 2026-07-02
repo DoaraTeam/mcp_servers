@@ -4,6 +4,9 @@ import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
 import express, { type RequestHandler, type Request } from "express";
 import type { ProviderConfig } from "../types.js";
 import { randomUUID } from "crypto";
+import { createLogger } from "../logger.js";
+
+const log = createLogger({ module: "transport" });
 
 // Chặn gọi /mcp trực tiếp từ ngoài (không qua slack-be) — bắt buộc có shared
 // secret + owner_id, gắn vào req.auth để tool handler lấy qua extra.authInfo.extra.ownerId.
@@ -11,6 +14,7 @@ const verifyInternalCaller: RequestHandler = (req: Request & { auth?: AuthInfo }
   const apiKey = req.headers["x-internal-api-key"];
   const expected = process.env.MCP_SERVER_INTERNAL_API_KEY;
   if (!expected || apiKey !== expected) {
+    log.warn({ ip: req.ip }, "Rejected /mcp call — missing/invalid X-Internal-Api-Key");
     res.status(401).json({ error: "Unauthorized" });
     return;
   }
@@ -59,6 +63,9 @@ export function createStreamableHttpServer(
       if (existing) {
         transport = existing;
       } else {
+        const ownerId = req.headers["x-owner-id"];
+        log.info({ hasSessionHeader: typeof sessionIdHeader === "string", ownerId }, "Creating new MCP session");
+
         const server = new McpServer({ name: config.name, version: config.version });
         registerTools(server);
 
@@ -66,13 +73,18 @@ export function createStreamableHttpServer(
           sessionIdGenerator: () => randomUUID(),
           onsessioninitialized: (sessionId) => {
             sessions.set(sessionId, transport);
+            log.info({ sessionId, activeSessions: sessions.size }, "MCP session initialized");
           },
           onsessionclosed: (sessionId) => {
             sessions.delete(sessionId);
+            log.info({ sessionId, activeSessions: sessions.size }, "MCP session closed");
           },
         });
         transport.onclose = () => {
           if (transport.sessionId) sessions.delete(transport.sessionId);
+        };
+        transport.onerror = (error) => {
+          log.error({ err: error, sessionId: transport.sessionId }, "MCP transport error");
         };
 
         await server.connect(transport);
@@ -88,7 +100,7 @@ export function createStreamableHttpServer(
     return new Promise((resolve) => {
       const port = config.port || 3008;
       app.listen(port, "0.0.0.0", () => {
-        console.log(`[${config.name}] MCP Server running on Streamable HTTP (Port ${port})`);
+        log.info({ port }, `[${config.name}] MCP Server running on Streamable HTTP`);
         resolve();
       });
     });

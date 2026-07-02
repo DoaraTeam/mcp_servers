@@ -1,5 +1,8 @@
 import { AuthenticationError } from "./errors.js";
+import { createLogger } from "./logger.js";
 import type { ConnectionConfigInput } from "../tools/sql_server/utils/db.js";
+
+const log = createLogger({ module: "mcp-auth-client" });
 
 interface CacheEntry {
   config: ConnectionConfigInput | undefined;
@@ -32,6 +35,7 @@ export async function getAuthContextByProvider(
   const cacheKey = `${ownerId}:${provider}`;
   const cached = cache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
+    log.debug({ ownerId, provider }, "Auth context cache hit");
     return cached.config;
   }
 
@@ -43,20 +47,24 @@ export async function getAuthContextByProvider(
   const url = new URL(`/credentials/${provider}/by-owner`, baseUrl);
   url.searchParams.set("owner_id", ownerId);
 
+  log.info({ ownerId, provider }, "Fetching credential from mcp_auth");
   const res = await fetch(url, {
     headers: { Authorization: `Basic ${basicAuthHeader()}` },
   });
 
   if (res.status === 404) {
+    log.warn({ ownerId, provider }, "No credential found in mcp_auth for owner/provider");
     throw new AuthenticationError(`Chưa kết nối ${provider}. Vào Cài đặt để kết nối trước khi dùng.`);
   }
   if (!res.ok) {
+    log.error({ ownerId, provider, status: res.status }, "mcp_auth request failed");
     throw new AuthenticationError(`Không thể lấy credential cho ${provider} (HTTP ${res.status})`);
   }
 
   const body = (await res.json()) as { data?: { config?: ConnectionConfigInput } };
   const config = body.data?.config;
 
+  log.info({ ownerId, provider }, "Credential fetched and cached");
   cache.set(cacheKey, { config, expiresAt: Date.now() + CACHE_TTL_MS });
   return config;
 }

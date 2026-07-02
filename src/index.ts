@@ -3,9 +3,12 @@ import { createMcpServer as createHttpMcpServer } from "./core/http_standard/ind
 import { createStdioMcpServer } from "./core/stdio_standard/index.js";
 import { createStreamableHttpServer } from "./core/streamable_http_standard/index.js";
 import { registerSqlServerTools } from "./tools/sql_server/sql_server.js";
+import { createLogger } from "./core/logger.js";
+
+const log = createLogger({ module: "bootstrap" });
 
 async function bootstrap() {
-  console.log("🚀 Starting SQL Server MCP Agent...\n");
+  log.info("Starting SQL Server MCP Agent...");
 
   // --- BẠN CÓ THỂ ĐỔI TRANSPORT BẰNG CÁCH UNCOMMENT 1 TRONG 3 KHỐI DƯỚI ĐÂY ---
 
@@ -34,6 +37,6 @@ async function bootstrap() {
 }
 
 bootstrap().catch((err) => {
-  console.error("❌ Fatal error during bootstrap:", err);
+  log.fatal({ err }, "Fatal error during bootstrap");
   process.exit(1);
 });

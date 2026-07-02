@@ -1,3 +1,7 @@
+import { createLogger } from "./logger.js";
+
+const log = createLogger({ module: "tool" });
+
 /**
  * Base MCP Error class
  */
@@ -72,13 +76,22 @@ export function withErrorHandling<TArgs, TExtra, TResult>(
   handler: (args: TArgs, extra: TExtra) => Promise<TResult>
 ): (args: TArgs, extra: TExtra) => Promise<TResult | { content: Array<{ type: "text"; text: string }>; isError: boolean }> {
   return async (args: TArgs, extra: TExtra) => {
+    const startedAt = Date.now();
+    log.debug({ toolName }, `Tool "${toolName}" started`);
     try {
-      return await handler(args, extra);
+      const result = await handler(args, extra);
+      log.info({ toolName, durationMs: Date.now() - startedAt }, `Tool "${toolName}" completed`);
+      return result;
     } catch (error) {
+      // Lỗi trong tool KHÔNG throw lên tới slack-be (được convert thành content
+      // trả về cho LLM) — nếu không log ở đây, lỗi thật biến mất hoàn toàn,
+      // chỉ còn lại câu Gemini tự diễn giải lại.
+      log.error({ toolName, err: error }, `Tool "${toolName}" failed`);
+
       if (error instanceof McpError) {
         return error.toResponse();
       }
-      
+
       const message = error instanceof Error ? error.message : String(error);
       return {
         content: [
