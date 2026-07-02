@@ -43,7 +43,7 @@ export function registerSqlServerTools(server: McpServer) {
   server.registerTool(
     "get_database_schema",
     {
-      description: "Get the schema of all tables and columns in the database. Use this to understand the structure before querying.",
+      description: "Use this whenever the user asks what tables exist, what columns a table has, or anything about the database structure/schema. Returns every table name with its columns and data types. Call this FIRST before writing any query, and before using get_stored_procedures or get_triggers unless the user specifically asked about those.",
       inputSchema: {},
     },
     withErrorHandling("get_database_schema", withAuthContext(PROVIDER, async (_args: unknown, connectionConfig) => {
@@ -75,7 +75,7 @@ export function registerSqlServerTools(server: McpServer) {
   server.registerTool(
     "get_stored_procedures",
     {
-      description: "List all stored procedures and their parameters in the database.",
+      description: "Use ONLY when the user specifically asks about stored procedures (not for general table/column/schema questions — use get_database_schema for those). Lists every stored procedure and its parameters.",
       inputSchema: {},
     },
     withErrorHandling("get_stored_procedures", withAuthContext(PROVIDER, async (_args: unknown, connectionConfig) => {
@@ -109,7 +109,7 @@ export function registerSqlServerTools(server: McpServer) {
   server.registerTool(
     "get_triggers",
     {
-      description: "List all triggers in the database and the tables they belong to.",
+      description: "Use ONLY when the user specifically asks about triggers (not for general table/column/schema questions — use get_database_schema for those). Lists every trigger and which table it belongs to.",
       inputSchema: {},
     },
     withErrorHandling("get_triggers", withAuthContext(PROVIDER, async (_args: unknown, connectionConfig) => {
