@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { getDbPool, executeMcpQuery } from "./utils/db.js";
+import { getDbPool, executeMcpQuery, type ConnectionConfigInput } from "./utils/db.js";
 import { withErrorHandling, ToolExecutionError } from "../../core/errors.js";
 import { withAuthContext } from "../../core/with-auth-context.js";
 
@@ -46,7 +46,7 @@ export function registerSqlServerTools(server: McpServer) {
       description: "Use this whenever the user asks what tables exist, what columns a table has, or anything about the database structure/schema. Returns every table name with its columns and data types. Call this FIRST before writing any query, and before using get_stored_procedures or get_triggers unless the user specifically asked about those.",
       inputSchema: {},
     },
-    withErrorHandling("get_database_schema", withAuthContext(PROVIDER, async (_args: unknown, connectionConfig) => {
+    withErrorHandling("get_database_schema", withAuthContext(PROVIDER, async (_args: unknown, connectionConfig: ConnectionConfigInput | undefined) => {
       const pool = await getDbPool(connectionConfig);
       const result = await pool.request().query(`
         SELECT
@@ -78,7 +78,7 @@ export function registerSqlServerTools(server: McpServer) {
       description: "Use ONLY when the user specifically asks about stored procedures (not for general table/column/schema questions — use get_database_schema for those). Lists every stored procedure and its parameters.",
       inputSchema: {},
     },
-    withErrorHandling("get_stored_procedures", withAuthContext(PROVIDER, async (_args: unknown, connectionConfig) => {
+    withErrorHandling("get_stored_procedures", withAuthContext(PROVIDER, async (_args: unknown, connectionConfig: ConnectionConfigInput | undefined) => {
       const query = `
         SELECT
             p.name AS ProcedureName,
@@ -112,7 +112,7 @@ export function registerSqlServerTools(server: McpServer) {
       description: "Use ONLY when the user specifically asks about triggers (not for general table/column/schema questions — use get_database_schema for those). Lists every trigger and which table it belongs to.",
       inputSchema: {},
     },
-    withErrorHandling("get_triggers", withAuthContext(PROVIDER, async (_args: unknown, connectionConfig) => {
+    withErrorHandling("get_triggers", withAuthContext(PROVIDER, async (_args: unknown, connectionConfig: ConnectionConfigInput | undefined) => {
       const query = `
         SELECT
             tr.name AS TriggerName,
@@ -136,7 +136,7 @@ export function registerSqlServerTools(server: McpServer) {
         query: z.string().describe("The SQL SELECT query to execute"),
       },
     },
-    withErrorHandling("execute_read_only_query", withAuthContext(PROVIDER, async ({ query }: { query: string }, connectionConfig) => {
+    withErrorHandling("execute_read_only_query", withAuthContext(PROVIDER, async ({ query }: { query: string }, connectionConfig: ConnectionConfigInput | undefined) => {
       const upper = query.trim().toUpperCase();
 
       if (hasMultipleStatements(upper)) {
@@ -164,7 +164,7 @@ export function registerSqlServerTools(server: McpServer) {
         query: z.string().describe("The SQL INSERT, UPDATE, or DELETE query to execute"),
       },
     },
-    withErrorHandling("execute_write_query", withAuthContext(PROVIDER, async ({ query }: { query: string }, connectionConfig) => {
+    withErrorHandling("execute_write_query", withAuthContext(PROVIDER, async ({ query }: { query: string }, connectionConfig: ConnectionConfigInput | undefined) => {
       const upper = query.trim().toUpperCase();
 
       if (hasMultipleStatements(upper)) {
@@ -188,7 +188,7 @@ export function registerSqlServerTools(server: McpServer) {
         query: z.string().describe("The EXEC query to run the stored procedure"),
       },
     },
-    withErrorHandling("execute_stored_procedure", withAuthContext(PROVIDER, async ({ query }: { query: string }, connectionConfig) => {
+    withErrorHandling("execute_stored_procedure", withAuthContext(PROVIDER, async ({ query }: { query: string }, connectionConfig: ConnectionConfigInput | undefined) => {
       const upper = query.trim().toUpperCase();
 
       if (!upper.startsWith("EXEC ") && !upper.startsWith("EXECUTE ")) {

@@ -1,16 +1,18 @@
 import { AuthenticationError } from "./errors.js";
 import { createLogger } from "./logger.js";
-import type { ConnectionConfigInput } from "../tools/sql_server/utils/db.js";
 
 const log = createLogger({ module: "mcp-auth-client" });
 
-interface CacheEntry {
-  config: ConnectionConfigInput | undefined;
+interface CacheEntry<T> {
+  config: T | undefined;
   expiresAt: number;
 }
 
 const CACHE_TTL_MS = 5 * 60 * 1000;
-const cache = new Map<string, CacheEntry>();
+// 1 mcp_server giờ phục vụ NHIỀU domain (sql_server, github...) — cache dùng
+// chung theo key `${ownerId}:${provider}`, giá trị mỗi domain tự có type riêng
+// (generic <T>) nên không đụng nhau dù chung 1 Map.
+const cache = new Map<string, CacheEntry<unknown>>();
 
 function basicAuthHeader(): string {
   const clientId = process.env.MCP_AUTH_CLIENT_ID;
@@ -27,16 +29,20 @@ function basicAuthHeader(): string {
  * Lấy credential thật (đã decrypt) của owner cho 1 provider, gọi trực tiếp
  * mcp-auth bằng Basic auth riêng của mcp_server — không qua owner_token.
  * mcp-auth tự xử lý refresh OAuth token (nếu có) trước khi trả về.
+ *
+ * Generic theo `T` — mỗi domain tool (sql_server, github...) tự định nghĩa
+ * shape config của mình (VD `ConnectionConfigInput`, `GithubConnectionConfig`),
+ * hàm này không cần biết trước domain nào sẽ gọi.
  */
-export async function getAuthContextByProvider(
+export async function getAuthContextByProvider<T>(
   ownerId: string,
   provider: string
-): Promise<ConnectionConfigInput | undefined> {
+): Promise<T | undefined> {
   const cacheKey = `${ownerId}:${provider}`;
   const cached = cache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) {
     log.debug({ ownerId, provider }, "Auth context cache hit");
-    return cached.config;
+    return cached.config as T | undefined;
   }
 
   const baseUrl = process.env.MCP_AUTH_BASE_URL;
@@ -61,7 +67,7 @@ export async function getAuthContextByProvider(
     throw new AuthenticationError(`Không thể lấy credential cho ${provider} (HTTP ${res.status})`);
   }
 
-  const body = (await res.json()) as { data?: { config?: ConnectionConfigInput } };
+  const body = (await res.json()) as { data?: { config?: T } };
   const config = body.data?.config;
 
   log.info({ ownerId, provider }, "Credential fetched and cached");

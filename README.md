@@ -1,8 +1,10 @@
-# mcp_server (SQL Server MCP Agent)
+# mcp_server (Multi-domain MCP Agent Server)
 
-MCP (Model Context Protocol) server cung cấp bộ tool để 1 LLM (Gemini, Claude...) tự khám phá schema và chạy truy vấn trên SQL Server, thông qua chuẩn MCP thay vì tự viết tích hợp riêng cho từng LLM.
+MCP (Model Context Protocol) server cung cấp bộ tool để 1 LLM (Gemini, Claude...) tự khám phá và thao tác trên nhiều hệ thống (SQL Server, GitHub...) thông qua chuẩn MCP thay vì tự viết tích hợp riêng cho từng LLM.
 
-Server này **không tự giữ credential SQL Server của người dùng** — mỗi lần chạy tool, nó tự gọi [`mcp_auth`](../mcp_auth) để lấy credential thật theo `owner_id` của người gọi. Đây là điểm quan trọng nhất cần hiểu trước khi đọc code, xem [Xác thực & credential](#xác-thực--credential) bên dưới.
+**1 process phục vụ NHIỀU domain** — mỗi domain (`sql_server`, `github`...) là 1 thư mục trong `src/tools/`, mount ở path riêng (`/mcp/sql_server`, `/mcp/github`) trong cùng 1 server. Thêm domain mới **không tạo repo/service riêng** — chỉ thêm thư mục tool + 1 dòng đăng ký trong `src/index.ts` (xem [Thêm domain mới](#thêm-domain-mới)).
+
+Server này **không tự giữ credential của người dùng** — mỗi lần chạy tool, nó tự gọi [`mcp_auth`](../mcp_auth) để lấy credential thật theo `owner_id` của người gọi. Đây là điểm quan trọng nhất cần hiểu trước khi đọc code, xem [Xác thực & credential](#xác-thực--credential) bên dưới.
 
 ## Cài đặt
 
@@ -28,6 +30,10 @@ DB_PASSWORD=123456Aa
 DB_NAME=AgentSampleDB
 DB_PORT=1433
 
+# Fallback PAT cho domain github — tương tự, chỉ dùng khi test local không
+# qua mcp_auth.
+GITHUB_PAT=
+
 # mcp_auth lưu credential theo khoá (appId, ownerId, provider) — PHẢI dùng
 # ĐÚNG client_id/client_secret mà slack-be dùng để submit credential (app
 # "slack-be" trong mcp_auth). KHÔNG tự đăng ký 1 app "mcp_server" riêng —
@@ -50,52 +56,56 @@ LOG_LEVEL=info
 
 ```
 src/
-  index.ts                       # bootstrap — chọn transport, đăng ký tool, start server
+  index.ts                       # bootstrap — khai domain nào chạy (AgentMap), chọn transport, start server
   core/
     types.ts                     # ProviderConfig, McpServerInstance, ToolDefinition
     logger.ts                    # pino logger — createLogger({module}) cho từng file
     errors.ts                    # McpError + subclass, withErrorHandling() wrapper (log start/complete/error mỗi tool)
-    with-auth-context.ts         # withAuthContext() — tự inject credential vào tool handler
-    mcp-auth-client.ts           # gọi mcp_auth lấy credential theo (ownerId, provider), cache 5'
-    streamable_http_standard/    # transport dùng thật (slack-be dùng cái này)
-    http_standard/                # transport REST thường — chỉ để test bằng Postman
-    stdio_standard/               # transport stdio — dùng với mcp-inspector, Cursor, Windsurf
+    with-auth-context.ts         # withAuthContext<TArgs,TResult,TConfig>() — tự inject credential vào tool handler, generic theo domain
+    mcp-auth-client.ts           # gọi mcp_auth lấy credential theo (ownerId, provider), cache 5', generic theo domain
+    streamable_http_standard/    # transport dùng thật (slack-be dùng cái này) — mount NHIỀU domain theo path /mcp/{domain}
+    http_standard/                # transport REST thường — chỉ để test bằng Postman, 1 domain/lần chạy
+    stdio_standard/               # transport stdio — dùng với mcp-inspector, Cursor, Windsurf, 1 domain/lần chạy
   tools/
     sql_server/
       sql_server.ts               # đăng ký 6 tool SQL Server
       utils/db.ts                  # pool connection, cache theo hash config
-  scripts/seed.ts                 # seed dữ liệu mẫu cho DB test
+    github/
+      github.ts                   # đăng ký 3 tool GitHub (list_repositories, list_issues, create_issue)
+      utils/github-client.ts       # fetch wrapper (Bearer PAT), không cần Octokit
+  scripts/seed.ts                 # seed dữ liệu mẫu cho DB test (sql_server)
 ```
 
 ### Transport nào dùng khi nào
 
-Chỉnh trong `src/index.ts` (uncomment 1 trong 3 dòng):
+Chỉnh trong `src/index.ts` (uncomment 1 trong 3 khối):
 
-| Transport | Dùng khi | Có auth theo owner không? |
-|---|---|---|
-| `createStreamableHttpServer` | **Production** — slack-be gọi qua đây | Có — bắt buộc `X-Internal-Api-Key` + `X-Owner-Id` |
-| `createHttpMcpServer` | Test tay bằng Postman | Không |
-| `createStdioMcpServer` | Gắn vào mcp-inspector / Cursor / Windsurf để dev/debug tool | Không (dùng thẳng `.env` mặc định) |
+| Transport | Dùng khi | Có auth theo owner không? | Nhiều domain cùng lúc? |
+|---|---|---|---|
+| `createStreamableHttpServer` | **Production** — slack-be gọi qua đây | Có — bắt buộc `X-Internal-Api-Key` + `X-Owner-Id` | Có — mount theo path `/mcp/{domain}` |
+| `createHttpMcpServer` | Test tay bằng Postman | Không | Không — 1 domain/lần chạy |
+| `createStdioMcpServer` | Gắn vào mcp-inspector / Cursor / Windsurf để dev/debug tool | Không (dùng thẳng `.env` mặc định) | Không — 1 domain/lần chạy |
 
-Chỉ transport Streamable HTTP có middleware xác thực + inject owner context — 2 transport còn lại chỉ để dev cục bộ, không có khái niệm nhiều owner.
+Chỉ transport Streamable HTTP có middleware xác thực + inject owner context + routing nhiều domain — 2 transport còn lại chỉ để dev cục bộ 1 domain, không có khái niệm nhiều owner.
 
 ## Xác thực & credential
 
-Đây là phần khác biệt nhất so với 1 MCP server SQL thông thường — **mỗi user dùng SQL Server riêng của họ**, server không hardcode 1 connection string chung.
+Đây là phần khác biệt nhất so với 1 MCP server thông thường — **mỗi user dùng credential riêng của họ** cho từng domain (SQL Server connection, GitHub PAT...), server không hardcode 1 giá trị chung.
 
 ```
 slack-be                          mcp_server                         mcp_auth
-   │  POST /mcp                      │                                   │
+   │  POST /mcp/{domain}             │                                   │
    │  Header:                        │                                   │
    │   X-Internal-Api-Key: <secret>  │                                   │
    │   X-Owner-Id: <userId>          │                                   │
    ├─────────────────────────────────▶                                   │
    │                        middleware xác thực secret,                  │
    │                        gắn ownerId vào AuthInfo.extra                │
+   │                        route theo :domain (sql_server/github/...)   │
    │                                  │                                   │
    │                        tool handler chạy, withAuthContext()          │
    │                        đọc ownerId từ AuthInfo (KHÔNG phải args)     │
-   │                                  │  GET /credentials/sql_server      │
+   │                                  │  GET /credentials/{domain}         │
    │                                  │  /by-owner?owner_id=...           │
    │                                  │  (Basic auth — dùng chung client_id│
    │                                  │  /secret app "slack-be" trong     │
@@ -103,8 +113,8 @@ slack-be                          mcp_server                         mcp_auth
    │                                  ├───────────────────────────────────▶
    │                                  │        trả về connectionConfig    │
    │                                  ◀───────────────────────────────────┤
-   │                        cache 5 phút theo (ownerId, provider)         │
-   │                        → connect SQL Server bằng config đó           │
+   │                        cache 5 phút theo (ownerId, domain)           │
+   │                        → dùng config đó gọi hệ thống thật             │
 ```
 
 **Vì sao `ownerId` không nằm trong tool arguments?** MCP SDK tự validate/strip mọi field không khai báo trong `inputSchema` của tool — nếu nhét `ownerId` vào args thì (a) nó sẽ bị strip mất nếu không khai báo, và (b) nếu khai báo thì LLM sẽ *thấy* field đó trong function-calling schema, có thể tự ý điền linh tinh. Giải pháp: gắn `ownerId` vào `AuthInfo.extra` (extension point chính thức của MCP SDK) qua middleware ở tầng transport — tool handler đọc qua tham số `extra`, hoàn toàn tách biệt khỏi `args` mà LLM nhìn thấy.
@@ -113,7 +123,9 @@ slack-be                          mcp_server                         mcp_auth
 
 **Không có `X-Owner-Id`** (gọi trực tiếp, không qua slack-be, hoặc thiếu `X-Internal-Api-Key`)? Middleware trả `401` ngay ở tầng HTTP, tool handler không bao giờ chạy tới.
 
-## Tool đang có (provider `sql_server`)
+## Tool đang có
+
+### Domain `sql_server`
 
 Tất cả tool dưới đây đều tự động lấy `connectionConfig` qua `withAuthContext` — không cần (và không thể) truyền tay.
 
@@ -128,13 +140,26 @@ Tất cả tool dưới đây đều tự động lấy `connectionConfig` qua `
 
 Mọi query đều giới hạn số dòng trả về (`maxRows`, mặc định 50) để không tràn context của LLM.
 
-### Thêm tool mới
+### Domain `github`
 
-1. Tạo file trong `src/tools/<provider>/`, viết hàm `register<X>Tools(mcp)` theo mẫu `sql_server.ts`.
-2. Nếu tool cần connect ra 1 hệ thống khác (không phải SQL Server) có credential theo owner, bọc handler bằng `withAuthContext(providerName, handler)` — `handler` nhận `(args, connectionConfig)`.
-3. Gọi `register<X>Tools(mcp)` trong `src/index.ts`.
-4. Không cần sửa gì ở `slack-be` để tool mới hiện ra — `McpClientService.getTools()` bên đó tự discover qua `listTools()` (cache 5 phút).
+Credential: Personal Access Token (field `personal_access_token`, đã khai sẵn trong `mcp_auth/src/constants/providers.ts`, type `api_key`).
 
-## Connection pooling
+| Tool | Loại | Input | Mô tả |
+|---|---|---|---|
+| `list_repositories` | Khám phá | *(không có)* | Liệt kê repo user có quyền truy cập |
+| `list_issues` | Dữ liệu thật | `repo: string`, `state?: 'open'\|'closed'\|'all'` | Issue thật của 1 repo cụ thể (`owner/repo`) |
+| `create_issue` | Hành động | `repo: string`, `title: string`, `body?: string` | Tạo issue mới — thay đổi dữ liệu thật trên GitHub |
 
-`utils/db.ts` cache 1 connection pool cho mỗi config khác nhau (hash SHA-256 của config) — nhiều owner dùng SQL Server khác nhau sẽ có pool riêng, owner dùng chung 1 config (hiếm khi, VD demo) thì dùng chung pool.
+## Thêm domain mới
+
+1. Tạo thư mục `src/tools/<domain>/`, viết hàm `register<X>Tools(server: McpServer)` theo mẫu `sql_server.ts`/`github.ts`.
+2. Nếu tool cần credential theo owner, định nghĩa 1 type config riêng cho domain (VD `GithubConnectionConfig`) và bọc handler bằng `withAuthContext<Args, Result, YourConfigType>(domainName, handler)` — `handler` nhận `(args, connectionConfig)`. Chú ý: phải annotate rõ type `connectionConfig` ở call site (TypeScript không tự suy luận generic từ handler không có type annotation).
+3. Thêm domain vào `AgentMap` trong `src/index.ts`: `{ ...agents, <domain>: register<X>Tools }`.
+4. `<domain>` phải khớp đúng `provider_id` đã khai trong `mcp_auth/src/constants/providers.ts` (để `getAuthContextByProvider`/Settings FE nhận diện đúng).
+5. Bên `slack-be`: thêm entry vào `AGENT_REGISTRY` với `endpoint: http://mcp_server:<port>/mcp/<domain>`. Không cần sửa gì khác — `McpClientService.getTools()` tự discover tool qua `listTools()` (cache 5 phút).
+
+**Không tạo repo/service mới cho domain nhỏ** — chỉ tách repo riêng khi domain đó cần dependency/runtime khác biệt hẳn (VD cần 1 binary/SDK nặng, ngôn ngữ khác) hoặc cần scale độc lập.
+
+## Connection pooling (domain `sql_server`)
+
+`tools/sql_server/utils/db.ts` cache 1 connection pool cho mỗi config khác nhau (hash SHA-256 của config) — nhiều owner dùng SQL Server khác nhau sẽ có pool riêng, owner dùng chung 1 config (hiếm khi, VD demo) thì dùng chung pool. Domain `github` không cần pooling (REST API stateless, mỗi call tự mang token).

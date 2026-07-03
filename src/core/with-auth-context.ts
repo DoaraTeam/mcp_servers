@@ -1,7 +1,6 @@
 import { getAuthContextByProvider } from "./mcp-auth-client.js";
 import { AuthenticationError } from "./errors.js";
 import { createLogger } from "./logger.js";
-import type { ConnectionConfigInput } from "../tools/sql_server/utils/db.js";
 
 const log = createLogger({ module: "auth-context" });
 
@@ -15,10 +14,14 @@ interface ToolCallExtra {
  * Bọc tool handler để tự động lấy credential của owner (qua mcp-auth) trước
  * khi thực thi — ownerId đến từ AuthInfo do middleware transport gắn vào,
  * KHÔNG phải từ tool arguments (nên không lộ ra schema mà LLM thấy được).
+ *
+ * Generic theo `TConfig` — dùng chung được cho mọi domain tool (sql_server
+ * truyền `ConnectionConfigInput`, github truyền `GithubConnectionConfig`...),
+ * `with-auth-context.ts` không cần biết trước shape config của domain nào.
  */
-export function withAuthContext<TArgs, TResult>(
+export function withAuthContext<TArgs, TResult, TConfig = unknown>(
   provider: string,
-  handler: (args: TArgs, connectionConfig: ConnectionConfigInput | undefined) => Promise<TResult>
+  handler: (args: TArgs, connectionConfig: TConfig | undefined) => Promise<TResult>
 ): (args: TArgs, extra: ToolCallExtra) => Promise<TResult> {
   return async (args: TArgs, extra: ToolCallExtra) => {
     const ownerId = extra?.authInfo?.extra?.["ownerId"] as string | undefined;
@@ -26,7 +29,7 @@ export function withAuthContext<TArgs, TResult>(
       log.warn({ provider }, "Tool call missing ownerId in AuthInfo.extra");
       throw new AuthenticationError("Thiếu owner context — request phải đi qua kênh nội bộ đã xác thực");
     }
-    const connectionConfig = await getAuthContextByProvider(ownerId, provider);
+    const connectionConfig = await getAuthContextByProvider<TConfig>(ownerId, provider);
     return handler(args, connectionConfig);
   };
 }

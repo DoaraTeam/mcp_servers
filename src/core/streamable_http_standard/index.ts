@@ -29,6 +29,9 @@ const verifyInternalCaller: RequestHandler = (req: Request & { auth?: AuthInfo }
   next();
 };
 
+/** 1 domain tool (VD "sql_server", "github") — mount tại `/mcp/{key}`. */
+export type AgentMap = Record<string, (server: McpServer) => void>;
+
 /**
  * MCP SDK: 1 Server chỉ được `connect()` với đúng 1 transport tại 1 thời điểm
  * (`Protocol.connect()` throw nếu gọi 2 lần) — nên KHÔNG thể dùng chung 1
@@ -36,12 +39,65 @@ const verifyInternalCaller: RequestHandler = (req: Request & { auth?: AuthInfo }
  * (header `Mcp-Session-Id`), nên mỗi session mới phải có 1 cặp
  * McpServer + StreamableHTTPServerTransport riêng, lưu theo sessionId để
  * request sau của cùng session tái sử dụng đúng transport đó.
+ *
+ * 1 process mcp_server giờ phục vụ NHIỀU domain tool (sql_server, github...)
+ * — mỗi domain mount ở 1 path riêng (`/mcp/sql_server`, `/mcp/github`), session
+ * map tách riêng theo domain để không lẫn tool giữa các agent. `/mcp` (không
+ * hậu tố) giữ lại làm alias cho domain ĐẦU TIÊN khai trong `agents` — tương
+ * thích ngược với endpoint cũ trước khi có nhiều domain.
  */
 export function createStreamableHttpServer(
   config: ProviderConfig,
-  registerTools: (server: McpServer) => void,
+  agents: AgentMap,
 ): { start: () => Promise<void> } {
-  const sessions = new Map<string, StreamableHTTPServerTransport>();
+  const agentKeys = Object.keys(agents);
+  const sessionsByAgent = new Map<string, Map<string, StreamableHTTPServerTransport>>();
+  for (const key of agentKeys) sessionsByAgent.set(key, new Map());
+
+  async function handleAgentRequest(agentKey: string, req: Request, res: express.Response): Promise<void> {
+    const registerTools = agents[agentKey];
+    if (!registerTools) {
+      res.status(404).json({ error: `Unknown agent "${agentKey}". Available: ${agentKeys.join(", ")}` });
+      return;
+    }
+    const sessions = sessionsByAgent.get(agentKey)!;
+
+    const sessionIdHeader = req.headers["mcp-session-id"];
+    const existing = typeof sessionIdHeader === "string" ? sessions.get(sessionIdHeader) : undefined;
+
+    let transport: StreamableHTTPServerTransport;
+    if (existing) {
+      transport = existing;
+    } else {
+      const ownerId = req.headers["x-owner-id"];
+      log.info({ agentKey, hasSessionHeader: typeof sessionIdHeader === "string", ownerId }, "Creating new MCP session");
+
+      const server = new McpServer({ name: `${config.name}:${agentKey}`, version: config.version });
+      registerTools(server);
+
+      transport = new StreamableHTTPServerTransport({
+        sessionIdGenerator: () => randomUUID(),
+        onsessioninitialized: (sessionId) => {
+          sessions.set(sessionId, transport);
+          log.info({ agentKey, sessionId, activeSessions: sessions.size }, "MCP session initialized");
+        },
+        onsessionclosed: (sessionId) => {
+          sessions.delete(sessionId);
+          log.info({ agentKey, sessionId, activeSessions: sessions.size }, "MCP session closed");
+        },
+      });
+      transport.onclose = () => {
+        if (transport.sessionId) sessions.delete(transport.sessionId);
+      };
+      transport.onerror = (error) => {
+        log.error({ err: error, agentKey, sessionId: transport.sessionId }, "MCP transport error");
+      };
+
+      await server.connect(transport);
+    }
+
+    await transport.handleRequest(req, res, req.body);
+  }
 
   async function start(): Promise<void> {
     const app = express();
@@ -55,52 +111,26 @@ export function createStreamableHttpServer(
       next();
     });
 
-    app.all("/mcp", verifyInternalCaller, async (req, res) => {
-      const sessionIdHeader = req.headers["mcp-session-id"];
-      const existing = typeof sessionIdHeader === "string" ? sessions.get(sessionIdHeader) : undefined;
-
-      let transport: StreamableHTTPServerTransport;
-      if (existing) {
-        transport = existing;
-      } else {
-        const ownerId = req.headers["x-owner-id"];
-        log.info({ hasSessionHeader: typeof sessionIdHeader === "string", ownerId }, "Creating new MCP session");
-
-        const server = new McpServer({ name: config.name, version: config.version });
-        registerTools(server);
-
-        transport = new StreamableHTTPServerTransport({
-          sessionIdGenerator: () => randomUUID(),
-          onsessioninitialized: (sessionId) => {
-            sessions.set(sessionId, transport);
-            log.info({ sessionId, activeSessions: sessions.size }, "MCP session initialized");
-          },
-          onsessionclosed: (sessionId) => {
-            sessions.delete(sessionId);
-            log.info({ sessionId, activeSessions: sessions.size }, "MCP session closed");
-          },
-        });
-        transport.onclose = () => {
-          if (transport.sessionId) sessions.delete(transport.sessionId);
-        };
-        transport.onerror = (error) => {
-          log.error({ err: error, sessionId: transport.sessionId }, "MCP transport error");
-        };
-
-        await server.connect(transport);
-      }
-
-      await transport.handleRequest(req, res, req.body);
+    app.all("/mcp/:agent", verifyInternalCaller, async (req, res) => {
+      await handleAgentRequest(req.params.agent, req, res);
     });
 
+    // Alias không hậu tố — trỏ về domain ĐẦU TIÊN khai trong `agents`, giữ
+    // tương thích ngược cho endpoint cũ (VD AGENT_SQL_SERVER_URL=.../mcp).
+    if (agentKeys.length > 0) {
+      app.all("/mcp", verifyInternalCaller, async (req, res) => {
+        await handleAgentRequest(agentKeys[0], req, res);
+      });
+    }
+
     app.get("/health", (_req, res) => {
-      res.json({ status: "ok", server: config.name, version: config.version });
+      res.json({ status: "ok", server: config.name, version: config.version, agents: agentKeys });
     });
 
     return new Promise((resolve) => {
       const port = config.port || 3008;
       app.listen(port, "0.0.0.0", () => {
-        log.info({ port }, `[${config.name}] MCP Server running on Streamable HTTP`);
+        log.info({ port, agents: agentKeys }, `[${config.name}] MCP Server running on Streamable HTTP`);
         resolve();
       });
     });

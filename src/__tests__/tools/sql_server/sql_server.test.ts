@@ -1,0 +1,239 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+
+const mockGetAuthContextByProvider = vi.hoisted(() => vi.fn());
+const mockGetDbPool = vi.hoisted(() => vi.fn());
+const mockExecuteMcpQuery = vi.hoisted(() => vi.fn());
+
+vi.mock("../../../core/mcp-auth-client.js", () => ({
+  getAuthContextByProvider: mockGetAuthContextByProvider,
+}));
+
+vi.mock("../../../tools/sql_server/utils/db.js", () => ({
+  getDbPool: mockGetDbPool,
+  executeMcpQuery: mockExecuteMcpQuery,
+}));
+
+import { registerSqlServerTools } from "../../../tools/sql_server/sql_server.js";
+
+type ToolHandler = (args: unknown, extra: unknown) => Promise<{ content: { type: string; text: string }[]; isError?: boolean }>;
+
+function registerAndCapture() {
+  const tools = new Map<string, ToolHandler>();
+  const server = {
+    registerTool: (name: string, _config: unknown, handler: ToolHandler) => {
+      tools.set(name, handler);
+    },
+  } as unknown as McpServer;
+  registerSqlServerTools(server);
+  return tools;
+}
+
+const EXTRA = { authInfo: { extra: { ownerId: "user-1" } } };
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mockGetAuthContextByProvider.mockResolvedValue({ host: "db.internal" });
+});
+
+describe("get_database_schema", () => {
+  it("groups columns by table name from the raw query result", async () => {
+    const query = vi.fn().mockResolvedValue({
+      recordset: [
+        { TableName: "Users", ColumnName: "Id", DataType: "int" },
+        { TableName: "Users", ColumnName: "Email", DataType: "nvarchar" },
+        { TableName: "Orders", ColumnName: "Id", DataType: "int" },
+      ],
+    });
+    mockGetDbPool.mockResolvedValue({ request: () => ({ query }) });
+
+    const tools = registerAndCapture();
+    const result = await tools.get("get_database_schema")!({}, EXTRA);
+
+    const schema = JSON.parse(result.content[0].text);
+    expect(schema).toEqual({
+      Users: [{ column: "Id", type: "int" }, { column: "Email", type: "nvarchar" }],
+      Orders: [{ column: "Id", type: "int" }],
+    });
+    expect(mockGetDbPool).toHaveBeenCalledWith({ host: "db.internal" });
+  });
+});
+
+describe("get_stored_procedures", () => {
+  it("groups parameters by procedure name", async () => {
+    const query = vi.fn().mockResolvedValue({
+      recordset: [
+        { ProcedureName: "GetCustomerOrders", ParameterName: "CustomerId", DataType: "int" },
+      ],
+    });
+    mockGetDbPool.mockResolvedValue({ request: () => ({ query }) });
+
+    const tools = registerAndCapture();
+    const result = await tools.get("get_stored_procedures")!({}, EXTRA);
+
+    expect(JSON.parse(result.content[0].text)).toEqual({
+      GetCustomerOrders: [{ param: "CustomerId", type: "int" }],
+    });
+  });
+});
+
+describe("get_triggers", () => {
+  it("delegates to executeMcpQuery with maxRows=100", async () => {
+    mockExecuteMcpQuery.mockResolvedValue({ content: [{ type: "text", text: "[]" }] });
+
+    const tools = registerAndCapture();
+    await tools.get("get_triggers")!({}, EXTRA);
+
+    expect(mockExecuteMcpQuery).toHaveBeenCalledWith(expect.stringContaining("sys.triggers"), 100, { host: "db.internal" });
+  });
+});
+
+describe("execute_read_only_query — injection guards", () => {
+  beforeEach(() => {
+    mockExecuteMcpQuery.mockResolvedValue({ content: [{ type: "text", text: "ok" }] });
+  });
+
+  it("allows a plain SELECT and forwards it with maxRows=50", async () => {
+    const tools = registerAndCapture();
+    const result = await tools.get("execute_read_only_query")!({ query: "SELECT * FROM Orders" }, EXTRA);
+
+    expect(result.isError).toBeFalsy();
+    expect(mockExecuteMcpQuery).toHaveBeenCalledWith("SELECT * FROM Orders", 50, { host: "db.internal" });
+  });
+
+  it("blocks stacked statements (semicolon injection)", async () => {
+    const tools = registerAndCapture();
+    const result = await tools.get("execute_read_only_query")!({ query: "SELECT 1; DROP TABLE Users" }, EXTRA);
+
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("Multiple SQL statements are not permitted");
+    expect(mockExecuteMcpQuery).not.toHaveBeenCalled();
+  });
+
+  it.each(["INSERT", "UPDATE", "DELETE", "DROP", "TRUNCATE", "ALTER", "EXEC", "EXECUTE"])(
+    "blocks %s inside a supposedly read-only query",
+    async (keyword) => {
+      const tools = registerAndCapture();
+      const result = await tools.get("execute_read_only_query")!({ query: `${keyword} something` }, EXTRA);
+
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toContain("Only SELECT queries are permitted");
+    },
+  );
+
+  it.each(["GRANT", "REVOKE", "DENY"])("blocks DCL statement %s", async (keyword) => {
+    const tools = registerAndCapture();
+    const result = await tools.get("execute_read_only_query")!({ query: `${keyword} SELECT ON Users TO public` }, EXTRA);
+
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("DCL statements");
+  });
+
+  it("does not false-positive on a keyword appearing inside a column/string value (word-boundary check)", async () => {
+    // "Description" chứa chuỗi con không phải keyword thật — chỉ test 1 case
+    // dễ gây false positive kiểu match chuỗi con thay vì word-boundary.
+    const tools = registerAndCapture();
+    const result = await tools.get("execute_read_only_query")!(
+      { query: "SELECT * FROM Orders WHERE Description = 'INSERTED manually'" },
+      EXTRA,
+    );
+
+    // "INSERTED" chứa "INSERT" nhưng KHÔNG phải từ đứng riêng — hasKeyword dùng
+    // \b nên không được match nhầm ở đây.
+    expect(result.isError).toBeFalsy();
+  });
+});
+
+describe("execute_write_query — injection guards", () => {
+  beforeEach(() => {
+    mockExecuteMcpQuery.mockResolvedValue({ content: [{ type: "text", text: "ok" }] });
+  });
+
+  it.each(["INSERT INTO Orders VALUES (1)", "UPDATE Orders SET Status='x'", "DELETE FROM Orders WHERE Id=1"])(
+    "allows a plain DML statement: %s",
+    async (queryText) => {
+      const tools = registerAndCapture();
+      const result = await tools.get("execute_write_query")!({ query: queryText }, EXTRA);
+
+      expect(result.isError).toBeFalsy();
+      expect(mockExecuteMcpQuery).toHaveBeenCalledWith(queryText, 50, { host: "db.internal" });
+    },
+  );
+
+  it.each(["DROP", "TRUNCATE", "ALTER", "CREATE", "EXEC", "EXECUTE", "GRANT", "REVOKE", "DENY"])(
+    "blocks DDL/DCL/EXEC keyword %s",
+    async (keyword) => {
+      const tools = registerAndCapture();
+      const result = await tools.get("execute_write_query")!({ query: `${keyword} something` }, EXTRA);
+
+      expect(result.isError).toBe(true);
+    },
+  );
+
+  it("blocks stacked statements", async () => {
+    const tools = registerAndCapture();
+    const result = await tools.get("execute_write_query")!(
+      { query: "UPDATE Orders SET Status='x'; DROP TABLE Orders" },
+      EXTRA,
+    );
+
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("Multiple SQL statements are not permitted");
+  });
+});
+
+describe("execute_stored_procedure — guards", () => {
+  beforeEach(() => {
+    mockExecuteMcpQuery.mockResolvedValue({ content: [{ type: "text", text: "ok" }] });
+  });
+
+  it("allows a well-formed EXEC call", async () => {
+    const tools = registerAndCapture();
+    const result = await tools.get("execute_stored_procedure")!(
+      { query: "EXEC GetCustomerOrders @CustomerId=1" },
+      EXTRA,
+    );
+
+    expect(result.isError).toBeFalsy();
+    expect(mockExecuteMcpQuery).toHaveBeenCalledWith("EXEC GetCustomerOrders @CustomerId=1", 50, { host: "db.internal" });
+  });
+
+  it("rejects a query that does not start with EXEC/EXECUTE", async () => {
+    const tools = registerAndCapture();
+    const result = await tools.get("execute_stored_procedure")!({ query: "SELECT * FROM Orders" }, EXTRA);
+
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("must start with EXEC or EXECUTE");
+  });
+
+  it.each(["xp_cmdshell", "sp_configure", "sp_OACreate", "xp_regwrite"])(
+    "blocks dangerous system stored procedure %s",
+    async (sp) => {
+      const tools = registerAndCapture();
+      const result = await tools.get("execute_stored_procedure")!({ query: `EXEC ${sp} 'whoami'` }, EXTRA);
+
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toContain("not permitted");
+      expect(mockExecuteMcpQuery).not.toHaveBeenCalled();
+    },
+  );
+});
+
+describe("credential wiring", () => {
+  it("resolves connectionConfig via mcp-auth using the ownerId from AuthInfo, not from tool args", async () => {
+    mockExecuteMcpQuery.mockResolvedValue({ content: [{ type: "text", text: "ok" }] });
+
+    const tools = registerAndCapture();
+    await tools.get("execute_read_only_query")!({ query: "SELECT 1" }, { authInfo: { extra: { ownerId: "user-42" } } });
+
+    expect(mockGetAuthContextByProvider).toHaveBeenCalledWith("user-42", "sql_server");
+  });
+
+  it("fails cleanly (isError, no crash) when ownerId is missing from AuthInfo", async () => {
+    const tools = registerAndCapture();
+    const result = await tools.get("execute_read_only_query")!({ query: "SELECT 1" }, {});
+
+    expect(result.isError).toBe(true);
+    expect(mockExecuteMcpQuery).not.toHaveBeenCalled();
+  });
+});
