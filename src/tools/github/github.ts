@@ -39,6 +39,7 @@ export function registerGithubTools(server: McpServer) {
       description:
         "Liệt kê các repository GitHub mà Personal Access Token của user có quyền truy cập (tên đầy đủ dạng owner/repo, mô tả, riêng tư/công khai, ngôn ngữ chính). Dùng khi user hỏi có những repo nào, hoặc cần biết tên chính xác 1 repo trước khi gọi list_issues/create_issue. KHÔNG dùng cho câu hỏi về nội dung issue/PR cụ thể.",
       inputSchema: {},
+      annotations: { readOnlyHint: true },
     },
     withErrorHandling(
       "list_repositories",
@@ -65,6 +66,7 @@ export function registerGithubTools(server: McpServer) {
         repo: z.string().describe("Tên repo đầy đủ dạng 'owner/repo', VD 'octocat/Hello-World'"),
         state: z.enum(["open", "closed", "all"]).optional().describe('Lọc theo trạng thái, mặc định "open"'),
       },
+      annotations: { readOnlyHint: true },
     },
     withErrorHandling(
       "list_issues",
@@ -98,6 +100,9 @@ export function registerGithubTools(server: McpServer) {
         title: z.string().describe("Tiêu đề issue"),
         body: z.string().optional().describe("Nội dung mô tả issue (Markdown)"),
       },
+      // Giai đoạn 3 (HITL) sẽ chặn thật dựa vào destructiveHint — ở đây chỉ
+      // mới đánh dấu, CHƯA có gate nào enforce.
+      annotations: { readOnlyHint: false, destructiveHint: true },
     },
     withErrorHandling(
       "create_issue",

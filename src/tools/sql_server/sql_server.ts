@@ -45,6 +45,7 @@ export function registerSqlServerTools(server: McpServer) {
     {
       description: "Use this whenever the user asks what tables exist, what columns a table has, or anything about the database structure/schema. Returns every table name with its columns and data types. Call this FIRST before writing any query, and before using get_stored_procedures or get_triggers unless the user specifically asked about those.",
       inputSchema: {},
+      annotations: { readOnlyHint: true },
     },
     withErrorHandling("get_database_schema", withAuthContext(PROVIDER, async (_args: unknown, connectionConfig: ConnectionConfigInput | undefined) => {
       const pool = await getDbPool(connectionConfig);
@@ -77,6 +78,7 @@ export function registerSqlServerTools(server: McpServer) {
     {
       description: "Use ONLY when the user specifically asks about stored procedures (not for general table/column/schema questions — use get_database_schema for those). Lists every stored procedure and its parameters.",
       inputSchema: {},
+      annotations: { readOnlyHint: true },
     },
     withErrorHandling("get_stored_procedures", withAuthContext(PROVIDER, async (_args: unknown, connectionConfig: ConnectionConfigInput | undefined) => {
       const query = `
@@ -111,6 +113,7 @@ export function registerSqlServerTools(server: McpServer) {
     {
       description: "Use ONLY when the user specifically asks about triggers (not for general table/column/schema questions — use get_database_schema for those). Lists every trigger and which table it belongs to.",
       inputSchema: {},
+      annotations: { readOnlyHint: true },
     },
     withErrorHandling("get_triggers", withAuthContext(PROVIDER, async (_args: unknown, connectionConfig: ConnectionConfigInput | undefined) => {
       const query = `
@@ -135,6 +138,7 @@ export function registerSqlServerTools(server: McpServer) {
       inputSchema: {
         query: z.string().describe("The SQL SELECT query to execute"),
       },
+      annotations: { readOnlyHint: true },
     },
     withErrorHandling("execute_read_only_query", withAuthContext(PROVIDER, async ({ query }: { query: string }, connectionConfig: ConnectionConfigInput | undefined) => {
       const upper = query.trim().toUpperCase();
@@ -163,6 +167,9 @@ export function registerSqlServerTools(server: McpServer) {
       inputSchema: {
         query: z.string().describe("The SQL INSERT, UPDATE, or DELETE query to execute"),
       },
+      // Giai đoạn 3 (HITL) sẽ chặn thật dựa vào destructiveHint — ở đây chỉ
+      // mới đánh dấu, CHƯA có gate nào enforce.
+      annotations: { readOnlyHint: false, destructiveHint: true },
     },
     withErrorHandling("execute_write_query", withAuthContext(PROVIDER, async ({ query }: { query: string }, connectionConfig: ConnectionConfigInput | undefined) => {
       const upper = query.trim().toUpperCase();
@@ -187,6 +194,9 @@ export function registerSqlServerTools(server: McpServer) {
       inputSchema: {
         query: z.string().describe("The EXEC query to run the stored procedure"),
       },
+      // Không đoán trước được 1 SP tuỳ ý là đọc hay ghi — coi là destructive
+      // để an toàn (Giai đoạn 3 sẽ luôn chặn qua Risk Gate).
+      annotations: { readOnlyHint: false, destructiveHint: true },
     },
     withErrorHandling("execute_stored_procedure", withAuthContext(PROVIDER, async ({ query }: { query: string }, connectionConfig: ConnectionConfigInput | undefined) => {
       const upper = query.trim().toUpperCase();

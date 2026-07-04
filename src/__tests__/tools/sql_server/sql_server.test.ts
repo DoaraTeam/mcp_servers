@@ -17,16 +17,19 @@ vi.mock("../../../tools/sql_server/utils/db.js", () => ({
 import { registerSqlServerTools } from "../../../tools/sql_server/sql_server.js";
 
 type ToolHandler = (args: unknown, extra: unknown) => Promise<{ content: { type: string; text: string }[]; isError?: boolean }>;
+type ToolConfig = { annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean } };
 
 function registerAndCapture() {
   const tools = new Map<string, ToolHandler>();
+  const configs = new Map<string, ToolConfig>();
   const server = {
-    registerTool: (name: string, _config: unknown, handler: ToolHandler) => {
+    registerTool: (name: string, config: ToolConfig, handler: ToolHandler) => {
       tools.set(name, handler);
+      configs.set(name, config);
     },
   } as unknown as McpServer;
   registerSqlServerTools(server);
-  return tools;
+  return { tools, configs };
 }
 
 const EXTRA = { authInfo: { extra: { ownerId: "user-1" } } };
@@ -47,7 +50,7 @@ describe("get_database_schema", () => {
     });
     mockGetDbPool.mockResolvedValue({ request: () => ({ query }) });
 
-    const tools = registerAndCapture();
+    const { tools } = registerAndCapture();
     const result = await tools.get("get_database_schema")!({}, EXTRA);
 
     const schema = JSON.parse(result.content[0].text);
@@ -68,7 +71,7 @@ describe("get_stored_procedures", () => {
     });
     mockGetDbPool.mockResolvedValue({ request: () => ({ query }) });
 
-    const tools = registerAndCapture();
+    const { tools } = registerAndCapture();
     const result = await tools.get("get_stored_procedures")!({}, EXTRA);
 
     expect(JSON.parse(result.content[0].text)).toEqual({
@@ -81,7 +84,7 @@ describe("get_triggers", () => {
   it("delegates to executeMcpQuery with maxRows=100", async () => {
     mockExecuteMcpQuery.mockResolvedValue({ content: [{ type: "text", text: "[]" }] });
 
-    const tools = registerAndCapture();
+    const { tools } = registerAndCapture();
     await tools.get("get_triggers")!({}, EXTRA);
 
     expect(mockExecuteMcpQuery).toHaveBeenCalledWith(expect.stringContaining("sys.triggers"), 100, { host: "db.internal" });
@@ -94,7 +97,7 @@ describe("execute_read_only_query — injection guards", () => {
   });
 
   it("allows a plain SELECT and forwards it with maxRows=50", async () => {
-    const tools = registerAndCapture();
+    const { tools } = registerAndCapture();
     const result = await tools.get("execute_read_only_query")!({ query: "SELECT * FROM Orders" }, EXTRA);
 
     expect(result.isError).toBeFalsy();
@@ -102,7 +105,7 @@ describe("execute_read_only_query — injection guards", () => {
   });
 
   it("blocks stacked statements (semicolon injection)", async () => {
-    const tools = registerAndCapture();
+    const { tools } = registerAndCapture();
     const result = await tools.get("execute_read_only_query")!({ query: "SELECT 1; DROP TABLE Users" }, EXTRA);
 
     expect(result.isError).toBe(true);
@@ -113,7 +116,7 @@ describe("execute_read_only_query — injection guards", () => {
   it.each(["INSERT", "UPDATE", "DELETE", "DROP", "TRUNCATE", "ALTER", "EXEC", "EXECUTE"])(
     "blocks %s inside a supposedly read-only query",
     async (keyword) => {
-      const tools = registerAndCapture();
+      const { tools } = registerAndCapture();
       const result = await tools.get("execute_read_only_query")!({ query: `${keyword} something` }, EXTRA);
 
       expect(result.isError).toBe(true);
@@ -122,7 +125,7 @@ describe("execute_read_only_query — injection guards", () => {
   );
 
   it.each(["GRANT", "REVOKE", "DENY"])("blocks DCL statement %s", async (keyword) => {
-    const tools = registerAndCapture();
+    const { tools } = registerAndCapture();
     const result = await tools.get("execute_read_only_query")!({ query: `${keyword} SELECT ON Users TO public` }, EXTRA);
 
     expect(result.isError).toBe(true);
@@ -132,7 +135,7 @@ describe("execute_read_only_query — injection guards", () => {
   it("does not false-positive on a keyword appearing inside a column/string value (word-boundary check)", async () => {
     // "Description" chứa chuỗi con không phải keyword thật — chỉ test 1 case
     // dễ gây false positive kiểu match chuỗi con thay vì word-boundary.
-    const tools = registerAndCapture();
+    const { tools } = registerAndCapture();
     const result = await tools.get("execute_read_only_query")!(
       { query: "SELECT * FROM Orders WHERE Description = 'INSERTED manually'" },
       EXTRA,
@@ -152,7 +155,7 @@ describe("execute_write_query — injection guards", () => {
   it.each(["INSERT INTO Orders VALUES (1)", "UPDATE Orders SET Status='x'", "DELETE FROM Orders WHERE Id=1"])(
     "allows a plain DML statement: %s",
     async (queryText) => {
-      const tools = registerAndCapture();
+      const { tools } = registerAndCapture();
       const result = await tools.get("execute_write_query")!({ query: queryText }, EXTRA);
 
       expect(result.isError).toBeFalsy();
@@ -163,7 +166,7 @@ describe("execute_write_query — injection guards", () => {
   it.each(["DROP", "TRUNCATE", "ALTER", "CREATE", "EXEC", "EXECUTE", "GRANT", "REVOKE", "DENY"])(
     "blocks DDL/DCL/EXEC keyword %s",
     async (keyword) => {
-      const tools = registerAndCapture();
+      const { tools } = registerAndCapture();
       const result = await tools.get("execute_write_query")!({ query: `${keyword} something` }, EXTRA);
 
       expect(result.isError).toBe(true);
@@ -171,7 +174,7 @@ describe("execute_write_query — injection guards", () => {
   );
 
   it("blocks stacked statements", async () => {
-    const tools = registerAndCapture();
+    const { tools } = registerAndCapture();
     const result = await tools.get("execute_write_query")!(
       { query: "UPDATE Orders SET Status='x'; DROP TABLE Orders" },
       EXTRA,
@@ -188,7 +191,7 @@ describe("execute_stored_procedure — guards", () => {
   });
 
   it("allows a well-formed EXEC call", async () => {
-    const tools = registerAndCapture();
+    const { tools } = registerAndCapture();
     const result = await tools.get("execute_stored_procedure")!(
       { query: "EXEC GetCustomerOrders @CustomerId=1" },
       EXTRA,
@@ -199,7 +202,7 @@ describe("execute_stored_procedure — guards", () => {
   });
 
   it("rejects a query that does not start with EXEC/EXECUTE", async () => {
-    const tools = registerAndCapture();
+    const { tools } = registerAndCapture();
     const result = await tools.get("execute_stored_procedure")!({ query: "SELECT * FROM Orders" }, EXTRA);
 
     expect(result.isError).toBe(true);
@@ -209,7 +212,7 @@ describe("execute_stored_procedure — guards", () => {
   it.each(["xp_cmdshell", "sp_configure", "sp_OACreate", "xp_regwrite"])(
     "blocks dangerous system stored procedure %s",
     async (sp) => {
-      const tools = registerAndCapture();
+      const { tools } = registerAndCapture();
       const result = await tools.get("execute_stored_procedure")!({ query: `EXEC ${sp} 'whoami'` }, EXTRA);
 
       expect(result.isError).toBe(true);
@@ -223,17 +226,35 @@ describe("credential wiring", () => {
   it("resolves connectionConfig via mcp-auth using the ownerId from AuthInfo, not from tool args", async () => {
     mockExecuteMcpQuery.mockResolvedValue({ content: [{ type: "text", text: "ok" }] });
 
-    const tools = registerAndCapture();
+    const { tools } = registerAndCapture();
     await tools.get("execute_read_only_query")!({ query: "SELECT 1" }, { authInfo: { extra: { ownerId: "user-42" } } });
 
     expect(mockGetAuthContextByProvider).toHaveBeenCalledWith("user-42", "sql_server");
   });
 
   it("fails cleanly (isError, no crash) when ownerId is missing from AuthInfo", async () => {
-    const tools = registerAndCapture();
+    const { tools } = registerAndCapture();
     const result = await tools.get("execute_read_only_query")!({ query: "SELECT 1" }, {});
 
     expect(result.isError).toBe(true);
     expect(mockExecuteMcpQuery).not.toHaveBeenCalled();
+  });
+});
+
+describe("risk annotations (Giai đoạn 3 — Risk Gate đọc field này để chặn tool nguy hiểm)", () => {
+  it("marks read-only tools with readOnlyHint: true", () => {
+    const { configs } = registerAndCapture();
+
+    for (const name of ["get_database_schema", "get_stored_procedures", "get_triggers", "execute_read_only_query"]) {
+      expect(configs.get(name)?.annotations).toEqual({ readOnlyHint: true });
+    }
+  });
+
+  it("marks write/exec tools with destructiveHint: true — these run UNGATED today, Risk Gate not built yet", () => {
+    const { configs } = registerAndCapture();
+
+    for (const name of ["execute_write_query", "execute_stored_procedure"]) {
+      expect(configs.get(name)?.annotations).toEqual({ readOnlyHint: false, destructiveHint: true });
+    }
   });
 });
