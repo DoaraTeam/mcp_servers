@@ -85,6 +85,9 @@ src/
     google_drive/
       google_drive.ts               # đăng ký 3 tool Drive (list_drive_files, get_drive_file_content, upload_text_file)
       utils/google-drive-client.ts  # fetch wrapper + multipart upload (Bearer OAuth access_token)
+    slack/
+      slack.ts                      # đăng ký 4 tool Slack (list_channels, search_messages, read_channel_messages, send_message)
+      utils/slack-client.ts         # fetch wrapper (Bearer OAuth user token xoxp-), tự check field ok/error riêng của Slack
   scripts/seed.ts                 # seed dữ liệu mẫu cho DB test (sql_server)
 ```
 
@@ -202,6 +205,17 @@ Credential: OAuth access_token (provider `google_drive` trong `mcp_auth`, type `
 | `list_drive_files` | Khám phá | `query?: string`, `maxResults?: number` | Tìm/liệt kê file (tên, mimeType, thời gian sửa, link) |
 | `get_drive_file_content` | Dữ liệu thật | `fileId: string` | Nội dung text — Google Docs/Sheets tự export, file thường tải trực tiếp; file quá lớn/nhị phân chỉ trả metadata + link |
 | `upload_text_file` | Hành động | `name: string`, `content: string`, `folderId?: string` | Tạo file text mới trên Drive |
+
+### Domain `slack`
+
+Credential: OAuth access_token — user token `xoxp-` (provider `slack` trong `mcp_auth`, type `oauth`, `user_scope`). Slack luôn trả HTTP 200 kể cả khi lỗi — `slackFetch` tự kiểm tra field `ok`/`error` trong body.
+
+| Tool | Loại | Input | Mô tả |
+|---|---|---|---|
+| `list_channels` | Khám phá | `limit?: number` | Liệt kê channel (public + private) user có quyền xem — tên, ID, riêng tư/công khai, số thành viên |
+| `search_messages` | Khám phá | `query: string`, `count?: number` | Tìm message theo cú pháp tìm kiếm Slack xuyên toàn workspace |
+| `read_channel_messages` | Dữ liệu thật | `channelId: string`, `limit?: number` | Lịch sử tin nhắn thật của đúng 1 channel |
+| `send_message` | Hành động | `channelId: string`, `text: string`, `threadTs?: string` | Gửi tin nhắn thật vào channel/DM, hỗ trợ reply thread |
 
 ## Thêm domain mới
 
