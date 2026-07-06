@@ -5,16 +5,16 @@ const mockGetAuthContextByProvider = vi.hoisted(() => vi.fn());
 const mockGetDbPool = vi.hoisted(() => vi.fn());
 const mockExecuteMcpQuery = vi.hoisted(() => vi.fn());
 
-vi.mock("../../../core/mcp-auth-client.js", () => ({
+vi.mock("@/core/mcp-auth-client.js", () => ({
   getAuthContextByProvider: mockGetAuthContextByProvider,
 }));
 
-vi.mock("../../../tools/sql_server/utils/db.js", () => ({
+vi.mock("@/tools/sql_server/utils/db.js", () => ({
   getDbPool: mockGetDbPool,
   executeMcpQuery: mockExecuteMcpQuery,
 }));
 
-import { registerSqlServerTools } from "../../../tools/sql_server/sql_server.js";
+import { registerSqlServerTools } from "@/tools/sql_server/sql_server.js";
 
 type ToolHandler = (args: unknown, extra: unknown) => Promise<{ content: { type: string; text: string }[]; isError?: boolean }>;
 type ToolConfig = { annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean } };

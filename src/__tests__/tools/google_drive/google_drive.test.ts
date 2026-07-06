@@ -1,0 +1,164 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+
+const mockGetAuthContextByProvider = vi.hoisted(() => vi.fn());
+const mockDriveFetch = vi.hoisted(() => vi.fn());
+const mockDriveFetchText = vi.hoisted(() => vi.fn());
+const mockUploadTextFile = vi.hoisted(() => vi.fn());
+
+vi.mock("@/core/mcp-auth-client.js", () => ({
+  getAuthContextByProvider: mockGetAuthContextByProvider,
+}));
+
+vi.mock("@/tools/google_drive/utils/google-drive-client.js", () => ({
+  driveFetch: mockDriveFetch,
+  driveFetchText: mockDriveFetchText,
+  uploadTextFile: mockUploadTextFile,
+}));
+
+import { registerGoogleDriveTools } from "@/tools/google_drive/google_drive.js";
+
+type ToolHandler = (args: unknown, extra: unknown) => Promise<{ content: { type: string; text: string }[]; isError?: boolean }>;
+type ToolConfig = { annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean } };
+
+function registerAndCapture() {
+  const tools = new Map<string, ToolHandler>();
+  const configs = new Map<string, ToolConfig>();
+  const server = {
+    registerTool: (name: string, config: ToolConfig, handler: ToolHandler) => {
+      tools.set(name, handler);
+      configs.set(name, config);
+    },
+  } as unknown as McpServer;
+  registerGoogleDriveTools(server);
+  return { tools, configs };
+}
+
+const EXTRA = { authInfo: { extra: { ownerId: "user-1" } } };
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mockGetAuthContextByProvider.mockResolvedValue({ access_token: "at-abc" });
+});
+
+describe("list_drive_files", () => {
+  it("maps the raw files response, defaulting pageSize to 20 and ordering by modifiedTime desc", async () => {
+    mockDriveFetch.mockResolvedValue({ files: [{ id: "f1", name: "report.txt", mimeType: "text/plain" }] });
+
+    const { tools } = registerAndCapture();
+    const result = await tools.get("list_drive_files")!({}, EXTRA);
+
+    const [path, config] = mockDriveFetch.mock.calls[0];
+    expect(path).toContain("pageSize=20");
+    expect(path).toContain("orderBy=modifiedTime+desc");
+    expect(config).toEqual({ access_token: "at-abc" });
+    expect(JSON.parse(result.content[0].text)).toEqual([{ id: "f1", name: "report.txt", mimeType: "text/plain" }]);
+  });
+
+  it("forwards the query param when given", async () => {
+    mockDriveFetch.mockResolvedValue({ files: [] });
+
+    const { tools } = registerAndCapture();
+    await tools.get("list_drive_files")!({ query: "name contains 'x'" }, EXTRA);
+
+    expect(mockDriveFetch.mock.calls[0][0]).toContain("q=");
+  });
+});
+
+describe("get_drive_file_content", () => {
+  it("exports Google-native files (e.g. Sheets) to text/csv instead of downloading raw bytes", async () => {
+    mockDriveFetch.mockResolvedValue({ name: "Budget", mimeType: "application/vnd.google-apps.spreadsheet" });
+    mockDriveFetchText.mockResolvedValue("a,b\n1,2");
+
+    const { tools } = registerAndCapture();
+    const result = await tools.get("get_drive_file_content")!({ fileId: "f1" }, EXTRA);
+
+    expect(mockDriveFetchText).toHaveBeenCalledWith("/files/f1/export?mimeType=text%2Fcsv", { access_token: "at-abc" });
+    expect(result.content[0].text).toBe("# Budget\n\na,b\n1,2");
+  });
+
+  it("downloads regular files directly via alt=media", async () => {
+    mockDriveFetch.mockResolvedValue({ name: "notes.txt", mimeType: "text/plain", size: "20" });
+    mockDriveFetchText.mockResolvedValue("plain text content");
+
+    const { tools } = registerAndCapture();
+    const result = await tools.get("get_drive_file_content")!({ fileId: "f2" }, EXTRA);
+
+    expect(mockDriveFetchText).toHaveBeenCalledWith("/files/f2?alt=media", { access_token: "at-abc" });
+    expect(result.content[0].text).toBe("# notes.txt\n\nplain text content");
+  });
+
+  it("skips downloading content and returns metadata + link when the file is too large", async () => {
+    mockDriveFetch.mockResolvedValue({
+      name: "huge.bin",
+      mimeType: "application/octet-stream",
+      size: String(200_000),
+      webViewLink: "https://drive/huge",
+    });
+
+    const { tools } = registerAndCapture();
+    const result = await tools.get("get_drive_file_content")!({ fileId: "f3" }, EXTRA);
+
+    expect(mockDriveFetchText).not.toHaveBeenCalled();
+    expect(result.content[0].text).toContain("https://drive/huge");
+    expect(result.content[0].text).toContain("quá lớn");
+  });
+});
+
+describe("upload_text_file", () => {
+  it("creates the file and reports back its name + link", async () => {
+    mockUploadTextFile.mockResolvedValue({ id: "f1", name: "note.txt", webViewLink: "https://drive/f1" });
+
+    const { tools } = registerAndCapture();
+    const result = await tools.get("upload_text_file")!({ name: "note.txt", content: "hello" }, EXTRA);
+
+    expect(mockUploadTextFile).toHaveBeenCalledWith("note.txt", "hello", { access_token: "at-abc" }, undefined);
+    expect(result.content[0].text).toBe('Đã tạo file "note.txt": https://drive/f1');
+  });
+
+  it("forwards folderId when given", async () => {
+    mockUploadTextFile.mockResolvedValue({ id: "f1", name: "note.txt" });
+
+    const { tools } = registerAndCapture();
+    await tools.get("upload_text_file")!({ name: "note.txt", content: "hello", folderId: "folder-1" }, EXTRA);
+
+    expect(mockUploadTextFile).toHaveBeenCalledWith("note.txt", "hello", { access_token: "at-abc" }, "folder-1");
+  });
+});
+
+describe("credential wiring", () => {
+  it("resolves connectionConfig via mcp-auth for provider 'google_drive' using the caller's ownerId", async () => {
+    mockDriveFetch.mockResolvedValue({ files: [] });
+
+    const { tools } = registerAndCapture();
+    await tools.get("list_drive_files")!({}, { authInfo: { extra: { ownerId: "user-99" } } });
+
+    expect(mockGetAuthContextByProvider).toHaveBeenCalledWith("user-99", "google_drive");
+  });
+
+  it("fails cleanly (isError, no crash) when the Drive API call itself throws", async () => {
+    mockDriveFetch.mockRejectedValue(new Error("Google Drive API trả lỗi 401 Unauthorized"));
+
+    const { tools } = registerAndCapture();
+    const result = await tools.get("list_drive_files")!({}, EXTRA);
+
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("401");
+  });
+});
+
+describe("risk annotations (Giai đoạn 3 — Risk Gate đọc field này để chặn tool nguy hiểm)", () => {
+  it("marks read-only tools with readOnlyHint: true", () => {
+    const { configs } = registerAndCapture();
+
+    for (const name of ["list_drive_files", "get_drive_file_content"]) {
+      expect(configs.get(name)?.annotations).toEqual({ readOnlyHint: true });
+    }
+  });
+
+  it("marks upload_text_file with destructiveHint: true — runs UNGATED today, Risk Gate not built yet", () => {
+    const { configs } = registerAndCapture();
+
+    expect(configs.get("upload_text_file")?.annotations).toEqual({ readOnlyHint: false, destructiveHint: true });
+  });
+});

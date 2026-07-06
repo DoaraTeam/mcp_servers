@@ -1,8 +1,8 @@
 import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { githubFetch, type GithubConnectionConfig } from "./utils/github-client.js";
-import { withErrorHandling } from "../../core/errors.js";
-import { withAuthContext } from "../../core/with-auth-context.js";
+import { githubFetch, type GithubConnectionConfig } from "@/tools/github/utils/github-client.js";
+import { withErrorHandling } from "@/core/errors.js";
+import { withAuthContext } from "@/core/with-auth-context.js";
 
 const PROVIDER = "github";
 

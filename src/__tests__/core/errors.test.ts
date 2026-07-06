@@ -6,7 +6,7 @@ import {
   AuthenticationError,
   NotFoundError,
   withErrorHandling,
-} from "../../core/errors.js";
+} from "@/core/errors.js";
 
 describe("error classes", () => {
   it("McpError.toResponse() returns MCP-shaped error content", () => {

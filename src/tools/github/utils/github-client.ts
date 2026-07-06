@@ -1,18 +1,20 @@
-import { AuthenticationError } from "../../../core/errors.js";
+import { AuthenticationError } from "@/core/errors.js";
 
-/** Config mcp-auth trả về cho provider "github" — chỉ cần đúng 1 field theo
- * đúng field name đã khai trong mcp_auth/src/constants/providers.ts (type
- * "api_key", field "personal_access_token"). */
+/** Config mcp-auth trả về cho provider "github" — provider này là OAuth
+ * (mcp_auth/src/constants/providers.ts), nên field quan tâm là access_token
+ * đã decrypt (mcp-auth tự refresh trước khi trả về). `GITHUB_PAT` chỉ là
+ * fallback cho dev local (raw PAT vẫn dùng được như Bearer token bình thường). */
 export interface GithubConnectionConfig {
-  personal_access_token?: string;
+  access_token?: string;
+  scope?: string | null;
 }
 
 const GITHUB_API_BASE = "https://api.github.com";
 
 function resolveToken(override?: GithubConnectionConfig): string {
-  const token = override?.personal_access_token ?? process.env.GITHUB_PAT;
+  const token = override?.access_token ?? process.env.GITHUB_PAT;
   if (!token) {
-    throw new AuthenticationError("Chưa kết nối GitHub. Vào Settings để kết nối Personal Access Token trước.");
+    throw new AuthenticationError("Chưa kết nối GitHub. Vào Settings để kết nối trước.");
   }
   return token;
 }

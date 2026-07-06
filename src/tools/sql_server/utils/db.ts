@@ -1,6 +1,6 @@
 import sql from "mssql";
 import { createHash } from "crypto";
-import { createLogger } from "../../../core/logger.js";
+import { createLogger } from "@/core/logger.js";
 
 const log = createLogger({ module: "db" });
 

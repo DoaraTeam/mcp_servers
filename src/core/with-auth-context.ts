@@ -1,6 +1,6 @@
-import { getAuthContextByProvider } from "./mcp-auth-client.js";
-import { AuthenticationError } from "./errors.js";
-import { createLogger } from "./logger.js";
+import { getAuthContextByProvider } from "@/core/mcp-auth-client.js";
+import { AuthenticationError } from "@/core/errors.js";
+import { createLogger } from "@/core/logger.js";
 
 const log = createLogger({ module: "auth-context" });
 

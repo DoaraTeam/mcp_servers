@@ -6,7 +6,7 @@ vi.mock("mssql", () => ({
   default: { connect: mockConnect },
 }));
 
-import { getDbPool, executeMcpQuery } from "../../../tools/sql_server/utils/db.js";
+import { getDbPool, executeMcpQuery } from "@/tools/sql_server/utils/db.js";
 
 function fakePool(queryResult: unknown) {
   return { request: () => ({ query: vi.fn().mockResolvedValue(queryResult) }) };

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { getAuthContextByProvider } from "../../core/mcp-auth-client.js";
-import { AuthenticationError } from "../../core/errors.js";
+import { getAuthContextByProvider } from "@/core/mcp-auth-client.js";
+import { AuthenticationError } from "@/core/errors.js";
 
 function jsonResponse(status: number, body: unknown): Response {
   return {

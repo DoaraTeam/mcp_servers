@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { githubFetch } from "../../../tools/github/utils/github-client.js";
-import { AuthenticationError } from "../../../core/errors.js";
+import { githubFetch } from "@/tools/github/utils/github-client.js";
+import { AuthenticationError } from "@/core/errors.js";
 
 function jsonResponse(status: number, body: unknown): Response {
   return {
@@ -29,7 +29,7 @@ describe("githubFetch", () => {
   it("calls the GitHub REST API with the correct base URL, auth header, and required GitHub headers", async () => {
     vi.mocked(fetch).mockResolvedValue(jsonResponse(200, { login: "octocat" }));
 
-    const result = await githubFetch("/user", { personal_access_token: "ghp_abc" });
+    const result = await githubFetch("/user", { access_token: "ghp_abc" });
 
     expect(result).toEqual({ login: "octocat" });
     const [url, init] = vi.mocked(fetch).mock.calls[0];
@@ -44,10 +44,10 @@ describe("githubFetch", () => {
   it("only adds Content-Type when the request has a body (POST)", async () => {
     vi.mocked(fetch).mockResolvedValue(jsonResponse(200, {}));
 
-    await githubFetch("/user", { personal_access_token: "t" });
+    await githubFetch("/user", { access_token: "t" });
     expect((vi.mocked(fetch).mock.calls[0][1]?.headers as Record<string, string>)["Content-Type"]).toBeUndefined();
 
-    await githubFetch("/repos/a/b/issues", { personal_access_token: "t" }, { method: "POST", body: JSON.stringify({ title: "x" }) });
+    await githubFetch("/repos/a/b/issues", { access_token: "t" }, { method: "POST", body: JSON.stringify({ title: "x" }) });
     expect((vi.mocked(fetch).mock.calls[1][1]?.headers as Record<string, string>)["Content-Type"]).toBe("application/json");
   });
 
@@ -73,6 +73,6 @@ describe("githubFetch", () => {
       text: async () => "Not Found",
     } as Response);
 
-    await expect(githubFetch("/repos/a/b", { personal_access_token: "t" })).rejects.toThrow(/404/);
+    await expect(githubFetch("/repos/a/b", { access_token: "t" })).rejects.toThrow(/404/);
   });
 });

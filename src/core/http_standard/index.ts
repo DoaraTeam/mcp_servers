@@ -1,6 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import express, { Request, Response } from "express";
-import type { ProviderConfig, McpServerInstance } from "../types.js";
+import type { ProviderConfig, McpServerInstance } from "@/core/types.js";
 
 // Store registered tools for direct access
 interface ToolRegistration {

@@ -7,7 +7,7 @@ vi.mock("mssql", () => ({
   default: { connect: (...args: unknown[]) => mockConnect(...args) },
 }));
 
-const { getDbPool } = await import("./db.js");
+const { getDbPool } = await import("@/tools/sql_server/utils/db.js");
 
 const IDLE_TIMEOUT_MS = 30 * 60 * 1000; // mặc định DB_POOL_IDLE_TIMEOUT_MS khi không set env
 

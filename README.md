@@ -72,7 +72,19 @@ src/
       utils/db.ts                  # pool connection, cache theo hash config
     github/
       github.ts                   # đăng ký 3 tool GitHub (list_repositories, list_issues, create_issue)
-      utils/github-client.ts       # fetch wrapper (Bearer PAT), không cần Octokit
+      utils/github-client.ts       # fetch wrapper (Bearer OAuth access_token), không cần Octokit
+    google_sheets/
+      google_sheets.ts             # đăng ký 4 tool Google Sheets (get_spreadsheet_info, read/write/append_sheet_values)
+      utils/google-sheets-client.ts # fetch wrapper (Bearer OAuth access_token), không cần googleapis
+    google_docs/
+      google_docs.ts               # đăng ký 3 tool Google Docs (get_document_content, append/replace_document_text)
+      utils/google-docs-client.ts  # fetch wrapper (Bearer OAuth access_token), không cần googleapis
+    google_mail/
+      google_mail.ts                # đăng ký 3 tool Gmail (list_emails, read_email, send_email)
+      utils/google-mail-client.ts   # fetch wrapper + base64url helpers (Bearer OAuth access_token)
+    google_drive/
+      google_drive.ts               # đăng ký 3 tool Drive (list_drive_files, get_drive_file_content, upload_text_file)
+      utils/google-drive-client.ts  # fetch wrapper + multipart upload (Bearer OAuth access_token)
   scripts/seed.ts                 # seed dữ liệu mẫu cho DB test (sql_server)
 ```
 
@@ -90,7 +102,7 @@ Chỉ transport Streamable HTTP có middleware xác thực + inject owner contex
 
 ## Xác thực & credential
 
-Đây là phần khác biệt nhất so với 1 MCP server thông thường — **mỗi user dùng credential riêng của họ** cho từng domain (SQL Server connection, GitHub PAT...), server không hardcode 1 giá trị chung.
+Đây là phần khác biệt nhất so với 1 MCP server thông thường — **mỗi user dùng credential riêng của họ** cho từng domain (SQL Server connection, GitHub/Google OAuth token...), server không hardcode 1 giá trị chung.
 
 ```
 slack-be                          mcp_server                         mcp_auth
@@ -142,13 +154,54 @@ Mọi query đều giới hạn số dòng trả về (`maxRows`, mặc định 
 
 ### Domain `github`
 
-Credential: Personal Access Token (field `personal_access_token`, đã khai sẵn trong `mcp_auth/src/constants/providers.ts`, type `api_key`).
+Credential: OAuth access_token (đã khai sẵn trong `mcp_auth/src/constants/providers.ts`, type `oauth`, scopes `repo, read:org, read:user, user:email, notifications, workflow`) — mcp-auth tự refresh trước khi trả về.
 
 | Tool | Loại | Input | Mô tả |
 |---|---|---|---|
 | `list_repositories` | Khám phá | *(không có)* | Liệt kê repo user có quyền truy cập |
 | `list_issues` | Dữ liệu thật | `repo: string`, `state?: 'open'\|'closed'\|'all'` | Issue thật của 1 repo cụ thể (`owner/repo`) |
 | `create_issue` | Hành động | `repo: string`, `title: string`, `body?: string` | Tạo issue mới — thay đổi dữ liệu thật trên GitHub |
+
+### Domain `google_sheets`
+
+Credential: OAuth access_token (provider `google_sheets` trong `mcp_auth`, type `oauth`).
+
+| Tool | Loại | Input | Mô tả |
+|---|---|---|---|
+| `get_spreadsheet_info` | Khám phá | `spreadsheetId: string` | Tên spreadsheet + danh sách tab (tên, sheetId, số dòng/cột) |
+| `read_sheet_values` | Dữ liệu thật | `spreadsheetId: string`, `range: string` | Đọc giá trị 1 vùng ô (A1 notation) |
+| `write_sheet_values` | Hành động | `spreadsheetId: string`, `range: string`, `values: (string\|number\|boolean)[][]` | Ghi đè giá trị lên 1 vùng ô |
+| `append_sheet_values` | Hành động | `spreadsheetId: string`, `range: string`, `values: (string\|number\|boolean)[][]` | Thêm dòng mới vào cuối, không ghi đè dữ liệu cũ |
+
+### Domain `google_docs`
+
+Credential: OAuth access_token (provider `google_docs` trong `mcp_auth`, type `oauth`).
+
+| Tool | Loại | Input | Mô tả |
+|---|---|---|---|
+| `get_document_content` | Khám phá + đọc | `documentId: string` | Toàn bộ nội dung text của document |
+| `append_document_text` | Hành động | `documentId: string`, `text: string` | Thêm text vào cuối document, không xoá nội dung cũ |
+| `replace_document_text` | Hành động | `documentId: string`, `searchText: string`, `replaceText: string`, `matchCase?: boolean` | Tìm & thay thế tất cả chỗ khớp |
+
+### Domain `google_mail`
+
+Credential: OAuth access_token (provider `google_mail` trong `mcp_auth`, type `oauth`).
+
+| Tool | Loại | Input | Mô tả |
+|---|---|---|---|
+| `list_emails` | Khám phá | `query?: string`, `maxResults?: number` | Tìm/liệt kê email theo cú pháp tìm kiếm Gmail — người gửi, tiêu đề, ngày, preview |
+| `read_email` | Dữ liệu thật | `messageId: string` | Nội dung đầy đủ 1 email (headers + body text) |
+| `send_email` | Hành động | `to: string`, `subject: string`, `body: string`, `cc?: string` | Gửi email thật thay mặt user |
+
+### Domain `google_drive`
+
+Credential: OAuth access_token (provider `google_drive` trong `mcp_auth`, type `oauth`).
+
+| Tool | Loại | Input | Mô tả |
+|---|---|---|---|
+| `list_drive_files` | Khám phá | `query?: string`, `maxResults?: number` | Tìm/liệt kê file (tên, mimeType, thời gian sửa, link) |
+| `get_drive_file_content` | Dữ liệu thật | `fileId: string` | Nội dung text — Google Docs/Sheets tự export, file thường tải trực tiếp; file quá lớn/nhị phân chỉ trả metadata + link |
+| `upload_text_file` | Hành động | `name: string`, `content: string`, `folderId?: string` | Tạo file text mới trên Drive |
 
 ## Thêm domain mới
 

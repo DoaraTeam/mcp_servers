@@ -4,15 +4,15 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 const mockGetAuthContextByProvider = vi.hoisted(() => vi.fn());
 const mockGithubFetch = vi.hoisted(() => vi.fn());
 
-vi.mock("../../../core/mcp-auth-client.js", () => ({
+vi.mock("@/core/mcp-auth-client.js", () => ({
   getAuthContextByProvider: mockGetAuthContextByProvider,
 }));
 
-vi.mock("../../../tools/github/utils/github-client.js", () => ({
+vi.mock("@/tools/github/utils/github-client.js", () => ({
   githubFetch: mockGithubFetch,
 }));
 
-import { registerGithubTools } from "../../../tools/github/github.js";
+import { registerGithubTools } from "@/tools/github/github.js";
 
 type ToolHandler = (args: unknown, extra: unknown) => Promise<{ content: { type: string; text: string }[]; isError?: boolean }>;
 type ToolConfig = { annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean } };
@@ -34,7 +34,7 @@ const EXTRA = { authInfo: { extra: { ownerId: "user-1" } } };
 
 beforeEach(() => {
   vi.clearAllMocks();
-  mockGetAuthContextByProvider.mockResolvedValue({ personal_access_token: "ghp_abc" });
+  mockGetAuthContextByProvider.mockResolvedValue({ access_token: "ghp_abc" });
 });
 
 describe("list_repositories", () => {
@@ -46,7 +46,7 @@ describe("list_repositories", () => {
     const { tools } = registerAndCapture();
     const result = await tools.get("list_repositories")!({}, EXTRA);
 
-    expect(mockGithubFetch).toHaveBeenCalledWith("/user/repos?per_page=50&sort=updated", { personal_access_token: "ghp_abc" });
+    expect(mockGithubFetch).toHaveBeenCalledWith("/user/repos?per_page=50&sort=updated", { access_token: "ghp_abc" });
     expect(JSON.parse(result.content[0].text)).toEqual([
       { repo: "octocat/Hello-World", private: false, description: "demo", language: "TypeScript" },
     ]);
@@ -64,7 +64,7 @@ describe("list_issues", () => {
     const result = await tools.get("list_issues")!({ repo: "octocat/Hello-World" }, EXTRA);
 
     expect(mockGithubFetch).toHaveBeenCalledWith("/repos/octocat/Hello-World/issues?state=open&per_page=50", {
-      personal_access_token: "ghp_abc",
+      access_token: "ghp_abc",
     });
     expect(JSON.parse(result.content[0].text)).toEqual([
       { number: 1, title: "Real issue", state: "open", author: "octocat", labels: ["bug"] },
@@ -92,7 +92,7 @@ describe("create_issue", () => {
 
     expect(mockGithubFetch).toHaveBeenCalledWith(
       "/repos/a/b/issues",
-      { personal_access_token: "ghp_abc" },
+      { access_token: "ghp_abc" },
       { method: "POST", body: JSON.stringify({ title: "Follow up", body: "details" }) },
     );
     expect(result.content[0].text).toBe("Đã tạo issue #12 trong a/b: https://github.com/a/b/issues/12");

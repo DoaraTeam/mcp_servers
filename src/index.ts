@@ -1,10 +1,14 @@
 import "dotenv/config";
-import { createMcpServer as createHttpMcpServer } from "./core/http_standard/index.js";
-import { createStdioMcpServer } from "./core/stdio_standard/index.js";
-import { createStreamableHttpServer, type AgentMap } from "./core/streamable_http_standard/index.js";
-import { registerSqlServerTools } from "./tools/sql_server/sql_server.js";
-import { registerGithubTools } from "./tools/github/github.js";
-import { createLogger } from "./core/logger.js";
+import { createMcpServer as createHttpMcpServer } from "@/core/http_standard/index.js";
+import { createStdioMcpServer } from "@/core/stdio_standard/index.js";
+import { createStreamableHttpServer, type AgentMap } from "@/core/streamable_http_standard/index.js";
+import { registerSqlServerTools } from "@/tools/sql_server/sql_server.js";
+import { registerGithubTools } from "@/tools/github/github.js";
+import { registerGoogleSheetsTools } from "@/tools/google_sheets/google_sheets.js";
+import { registerGoogleDocsTools } from "@/tools/google_docs/google_docs.js";
+import { registerGoogleMailTools } from "@/tools/google_mail/google_mail.js";
+import { registerGoogleDriveTools } from "@/tools/google_drive/google_drive.js";
+import { createLogger } from "@/core/logger.js";
 
 const log = createLogger({ module: "bootstrap" });
 
@@ -15,6 +19,10 @@ const log = createLogger({ module: "bootstrap" });
 const agents: AgentMap = {
   sql_server: registerSqlServerTools,
   github: registerGithubTools,
+  google_sheets: registerGoogleSheetsTools,
+  google_docs: registerGoogleDocsTools,
+  google_mail: registerGoogleMailTools,
+  google_drive: registerGoogleDriveTools,
 };
 
 async function bootstrap() {

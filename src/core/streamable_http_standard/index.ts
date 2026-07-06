@@ -2,9 +2,9 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { AuthInfo } from "@modelcontextprotocol/sdk/server/auth/types.js";
 import express, { type RequestHandler, type Request } from "express";
-import type { ProviderConfig } from "../types.js";
+import type { ProviderConfig } from "@/core/types.js";
 import { randomUUID } from "crypto";
-import { createLogger } from "../logger.js";
+import { createLogger } from "@/core/logger.js";
 
 const log = createLogger({ module: "transport" });
 

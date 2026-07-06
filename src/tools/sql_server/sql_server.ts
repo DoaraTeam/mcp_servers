@@ -1,8 +1,8 @@
 import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { getDbPool, executeMcpQuery, type ConnectionConfigInput } from "./utils/db.js";
-import { withErrorHandling, ToolExecutionError } from "../../core/errors.js";
-import { withAuthContext } from "../../core/with-auth-context.js";
+import { getDbPool, executeMcpQuery, type ConnectionConfigInput } from "@/tools/sql_server/utils/db.js";
+import { withErrorHandling, ToolExecutionError } from "@/core/errors.js";
+import { withAuthContext } from "@/core/with-auth-context.js";
 
 const PROVIDER = "sql_server";
 

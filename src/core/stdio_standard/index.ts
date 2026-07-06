@@ -1,6 +1,6 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import type { ProviderConfig, McpServerInstance } from "../types.js";
+import type { ProviderConfig, McpServerInstance } from "@/core/types.js";
 
 /**
  * Factory function to create an MCP server with STDIO transport

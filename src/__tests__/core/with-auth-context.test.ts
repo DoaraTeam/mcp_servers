@@ -2,12 +2,12 @@ import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const mockGetAuthContextByProvider = vi.hoisted(() => vi.fn());
 
-vi.mock("../../core/mcp-auth-client.js", () => ({
+vi.mock("@/core/mcp-auth-client.js", () => ({
   getAuthContextByProvider: mockGetAuthContextByProvider,
 }));
 
-import { withAuthContext } from "../../core/with-auth-context.js";
-import { AuthenticationError } from "../../core/errors.js";
+import { withAuthContext } from "@/core/with-auth-context.js";
+import { AuthenticationError } from "@/core/errors.js";
 
 beforeEach(() => vi.clearAllMocks());
 
