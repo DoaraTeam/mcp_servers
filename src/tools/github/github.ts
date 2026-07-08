@@ -117,4 +117,45 @@ export function registerGithubTools(server: McpServer) {
       }),
     ),
   );
+
+  // 4. RESOURCE: REPOSITORIES
+  server.registerResource(
+    "github-repositories",
+    "resource://github/repositories",
+    { description: "List of accessible GitHub repositories", mimeType: "application/json" },
+    withAuthContext(PROVIDER, async (_uri: URL, config: GithubConnectionConfig | undefined) => {
+      const repos = await githubFetch<GithubRepo[]>("/user/repos?per_page=50&sort=updated", config);
+      const summary = repos.map((r) => ({
+        repo: r.full_name,
+        private: r.private,
+        description: r.description,
+        language: r.language,
+      }));
+      return {
+        contents: [{ uri: "resource://github/repositories", mimeType: "application/json", text: JSON.stringify(summary, null, 2) }]
+      };
+    })
+  );
+
+  // 5. PROMPT: REVIEW PR
+  server.registerPrompt(
+    "review_pr",
+    {
+      description: "Standard operating procedure for reviewing a Pull Request",
+      argsSchema: {
+        repo: z.string().describe("Repository name in owner/repo format")
+      }
+    },
+    ({ repo }) => {
+      return {
+        messages: [{
+          role: "user",
+          content: {
+            type: "text",
+            text: `Please fetch the open pull requests for ${repo} and review the code for the latest one. Focus on security, performance, and best practices.`
+          }
+        }]
+      };
+    }
+  );
 }

@@ -171,4 +171,51 @@ export function registerGoogleMailTools(server: McpServer) {
       ),
     ),
   );
+
+  // 4. RESOURCE: UNREAD EMAILS
+  server.registerResource(
+    "unread-emails",
+    "resource://gmail/unread",
+    { description: "List of recently unread emails", mimeType: "application/json" },
+    withAuthContext(PROVIDER, async (_uri: URL, config: GoogleMailConnectionConfig | undefined) => {
+      const list = await gmailFetch<GmailListResponse>(`/messages?q=is:unread&maxResults=10`, config);
+      const ids = list.messages ?? [];
+      const details = await Promise.all(
+        ids.map((m) =>
+          gmailFetch<GmailMessage>(`/messages/${m.id}?format=metadata&metadataHeaders=Subject&metadataHeaders=From`, config)
+        )
+      );
+      const summary = details.map((msg) => ({
+        id: msg.id,
+        from: getHeader(msg.payload?.headers, "From"),
+        subject: getHeader(msg.payload?.headers, "Subject"),
+        snippet: msg.snippet,
+      }));
+      return {
+        contents: [{ uri: "resource://gmail/unread", mimeType: "application/json", text: JSON.stringify(summary, null, 2) }]
+      };
+    })
+  );
+
+  // 5. PROMPT: DRAFT REPLY
+  server.registerPrompt(
+    "draft_reply",
+    {
+      description: "Draft a reply to a specific email",
+      argsSchema: {
+        messageId: z.string().describe("The ID of the email to reply to")
+      }
+    },
+    ({ messageId }) => {
+      return {
+        messages: [{
+          role: "user",
+          content: {
+            type: "text",
+            text: `Read the email with ID ${messageId}, then draft a polite and professional reply and send it.`
+          }
+        }]
+      };
+    }
+  );
 }

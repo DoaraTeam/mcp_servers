@@ -146,4 +146,23 @@ export function registerGoogleSheetsTools(server: McpServer) {
       ),
     ),
   );
+
+  // 5. PROMPT: FORMAT SHEET DATA
+  server.registerPrompt(
+    "format_sheet_data",
+    {
+      description: "Format unstructured text into structured table data for Sheets",
+    },
+    () => {
+      return {
+        messages: [{
+          role: "user",
+          content: {
+            type: "text",
+            text: "Please extract the key information from the following text and format it into a 2D JSON array suitable for the write_sheet_values tool."
+          }
+        }]
+      };
+    }
+  );
 }

@@ -168,4 +168,48 @@ export function registerSlackTools(server: McpServer) {
       ),
     ),
   );
+
+  // 5. RESOURCE: CHANNELS
+  server.registerResource(
+    "slack-channels",
+    "resource://slack/channels",
+    { description: "List of accessible Slack channels", mimeType: "application/json" },
+    withAuthContext(PROVIDER, async (_uri: URL, config: SlackConnectionConfig | undefined) => {
+      const params = new URLSearchParams({ types: "public_channel,private_channel", limit: "100" });
+      const result = await slackFetch<SlackChannelListResponse>(`/conversations.list?${params}`, config);
+      const summary = (result.channels ?? []).map((c) => ({
+        id: c.id,
+        name: c.name,
+        private: c.is_private,
+        member: c.is_member,
+        members: c.num_members,
+        topic: c.topic?.value,
+      }));
+      return {
+        contents: [{ uri: "resource://slack/channels", mimeType: "application/json", text: JSON.stringify(summary, null, 2) }]
+      };
+    })
+  );
+
+  // 6. PROMPT: DAILY STANDUP
+  server.registerPrompt(
+    "daily_standup",
+    {
+      description: "Gather updates and send a daily standup report",
+      argsSchema: {
+        channelId: z.string().describe("Channel ID to send the standup to")
+      }
+    },
+    ({ channelId }) => {
+      return {
+        messages: [{
+          role: "user",
+          content: {
+            type: "text",
+            text: `Search for messages containing 'update' or 'done' today across all channels, compile a brief summary of what the team worked on, and send a message to channel ${channelId}.`
+          }
+        }]
+      };
+    }
+  );
 }

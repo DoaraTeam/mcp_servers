@@ -127,4 +127,44 @@ export function registerGoogleDriveTools(server: McpServer) {
       ),
     ),
   );
+
+  // 4. RESOURCE: RECENT FILES
+  server.registerResource(
+    "recent-drive-files",
+    "resource://drive/recent",
+    { description: "List of recently modified files", mimeType: "application/json" },
+    withAuthContext(PROVIDER, async (_uri: URL, config: GoogleDriveConnectionConfig | undefined) => {
+      const params = new URLSearchParams({
+        pageSize: "10",
+        fields: "files(id,name,mimeType,webViewLink)",
+        orderBy: "modifiedTime desc",
+      });
+      const result = await driveFetch<DriveFileList>(`/files?${params}`, config);
+      return {
+        contents: [{ uri: "resource://drive/recent", mimeType: "application/json", text: JSON.stringify(result.files ?? [], null, 2) }]
+      };
+    })
+  );
+
+  // 5. PROMPT: SUMMARIZE FILE
+  server.registerPrompt(
+    "summarize_file",
+    {
+      description: "Summarize a file from Google Drive",
+      argsSchema: {
+        fileId: z.string().describe("The ID of the file to summarize")
+      }
+    },
+    ({ fileId }) => {
+      return {
+        messages: [{
+          role: "user",
+          content: {
+            type: "text",
+            text: `Read the content of the file with ID ${fileId} from Google Drive and provide a detailed summary.`
+          }
+        }]
+      };
+    }
+  );
 }

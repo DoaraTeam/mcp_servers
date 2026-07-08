@@ -212,4 +212,53 @@ export function registerSqlServerTools(server: McpServer) {
       return await executeMcpQuery(query, 50, connectionConfig);
     }))
   );
+
+  // 7. RESOURCE: GET DATABASE SCHEMA
+  server.registerResource(
+    "database-schema",
+    "resource://sql_server/schema",
+    { description: "Database schema containing all tables and columns", mimeType: "application/json" },
+    withAuthContext(PROVIDER, async (_uri: URL, connectionConfig: ConnectionConfigInput | undefined) => {
+      const pool = await getDbPool(connectionConfig);
+      const result = await pool.request().query(`
+        SELECT
+            t.name AS TableName,
+            c.name AS ColumnName,
+            ty.name AS DataType
+        FROM sys.tables t
+        INNER JOIN sys.columns c ON t.object_id = c.object_id
+        INNER JOIN sys.types ty ON c.user_type_id = ty.user_type_id
+        ORDER BY t.name, c.column_id;
+      `);
+
+      const schema: Record<string, any[]> = {};
+      result.recordset.forEach((row) => {
+        if (!schema[row.TableName]) schema[row.TableName] = [];
+        schema[row.TableName].push({ column: row.ColumnName, type: row.DataType });
+      });
+
+      return {
+        contents: [{ uri: "resource://sql_server/schema", mimeType: "application/json", text: JSON.stringify(schema, null, 2) }]
+      };
+    })
+  );
+
+  // 8. PROMPT: ANALYZE SCHEMA
+  server.registerPrompt(
+    "analyze_schema",
+    {
+      description: "Analyze the database schema and suggest optimizations or relationships",
+    },
+    () => {
+      return {
+        messages: [{
+          role: "user",
+          content: {
+            type: "text",
+            text: "Please analyze the database schema provided in the resource and suggest index optimizations or highlight missing foreign key relationships."
+          }
+        }]
+      };
+    }
+  );
 }

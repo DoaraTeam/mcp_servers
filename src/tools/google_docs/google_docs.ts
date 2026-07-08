@@ -117,4 +117,23 @@ export function registerGoogleDocsTools(server: McpServer) {
       ),
     ),
   );
+
+  // 4. PROMPT: DRAFT DOCUMENT
+  server.registerPrompt(
+    "draft_document",
+    {
+      description: "Draft a professional document based on notes",
+    },
+    () => {
+      return {
+        messages: [{
+          role: "user",
+          content: {
+            type: "text",
+            text: "Please draft a professional document based on my raw notes, ensuring correct spelling and grammar. Then use append_document_text to save it."
+          }
+        }]
+      };
+    }
+  );
 }
