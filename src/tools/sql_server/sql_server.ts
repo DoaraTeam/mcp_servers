@@ -163,7 +163,7 @@ export function registerSqlServerTools(server: McpServer) {
   server.registerTool(
     "execute_write_query",
     {
-      description: "Execute a WRITE SQL query (INSERT, UPDATE, DELETE). DDL, DCL, and EXEC commands are BLOCKED.",
+      description: "Execute a WRITE SQL query (INSERT, UPDATE, DELETE) on an EXISTING table. DDL, DCL, and EXEC commands are BLOCKED — if the target table doesn't exist yet or its structure needs changing, use execute_ddl_query FIRST.",
       inputSchema: {
         query: z.string().describe("The SQL INSERT, UPDATE, or DELETE query to execute"),
       },
@@ -179,14 +179,52 @@ export function registerSqlServerTools(server: McpServer) {
       }
 
       if (hasKeyword(upper, "DROP", "TRUNCATE", "ALTER", "CREATE", "EXEC", "EXECUTE", "GRANT", "REVOKE", "DENY")) {
-        throw new ToolExecutionError("execute_write_query", "DDL, DCL, and EXEC queries are not permitted.");
+        throw new ToolExecutionError("execute_write_query", "DDL, DCL, and EXEC queries are not permitted — use execute_ddl_query for CREATE TABLE/ALTER TABLE.");
       }
 
       return await executeMcpQuery(query, 50, connectionConfig);
     }))
   );
 
-  // 6. TOOL: EXECUTE STORED PROCEDURE
+  // 6. TOOL: DDL QUERY (CREATE TABLE / ALTER TABLE — table structure only)
+  server.registerTool(
+    "execute_ddl_query",
+    {
+      description: "Create a new table (CREATE TABLE) or change an existing table's structure (ALTER TABLE — add/drop/modify columns). Use this BEFORE execute_write_query when the target table doesn't exist yet. DROP TABLE, DROP DATABASE, TRUNCATE, EXEC, and DCL commands are BLOCKED — this tool only creates/modifies table structure, it never deletes a whole table or its data wholesale.",
+      inputSchema: {
+        query: z.string().describe("The SQL CREATE TABLE or ALTER TABLE statement to execute"),
+      },
+      // Vẫn qua Risk Gate (Giai đoạn 3, HITL) như mọi thao tác ghi khác — đổi
+      // cấu trúc bảng cũng là hành động cần user xác nhận trước.
+      annotations: { readOnlyHint: false, destructiveHint: true },
+    },
+    withErrorHandling("execute_ddl_query", withAuthContext(PROVIDER, async ({ query }: { query: string }, connectionConfig: ConnectionConfigInput | undefined) => {
+      const upper = query.trim().toUpperCase();
+
+      if (hasMultipleStatements(upper)) {
+        throw new ToolExecutionError("execute_ddl_query", "Multiple SQL statements are not permitted.");
+      }
+
+      if (!/^CREATE\s+TABLE\b/.test(upper) && !/^ALTER\s+TABLE\b/.test(upper)) {
+        throw new ToolExecutionError("execute_ddl_query", "Only CREATE TABLE and ALTER TABLE statements are permitted.");
+      }
+
+      // Cho phép "ALTER TABLE ... DROP COLUMN/CONSTRAINT/DEFAULT" (vẫn là sửa
+      // cấu trúc 1 bảng) nhưng chặn DROP TABLE/DROP DATABASE (xoá nguyên object,
+      // vượt quá phạm vi "sửa cấu trúc" mà tool này cho phép).
+      if (/\bDROP\s+(TABLE|DATABASE)\b/.test(upper)) {
+        throw new ToolExecutionError("execute_ddl_query", "DROP TABLE and DROP DATABASE are not permitted — use ALTER TABLE ... DROP COLUMN for structural changes only.");
+      }
+
+      if (hasKeyword(upper, "TRUNCATE", "EXEC", "EXECUTE", "GRANT", "REVOKE", "DENY")) {
+        throw new ToolExecutionError("execute_ddl_query", "TRUNCATE, EXEC, and DCL statements are not permitted.");
+      }
+
+      return await executeMcpQuery(query, 50, connectionConfig);
+    }))
+  );
+
+  // 7. TOOL: EXECUTE STORED PROCEDURE
   server.registerTool(
     "execute_stored_procedure",
     {
@@ -213,7 +251,7 @@ export function registerSqlServerTools(server: McpServer) {
     }))
   );
 
-  // 7. RESOURCE: GET DATABASE SCHEMA
+  // 8. RESOURCE: GET DATABASE SCHEMA
   server.registerResource(
     "database-schema",
     "resource://sql_server/schema",
@@ -243,7 +281,7 @@ export function registerSqlServerTools(server: McpServer) {
     })
   );
 
-  // 8. PROMPT: ANALYZE SCHEMA
+  // 9. PROMPT: ANALYZE SCHEMA
   server.registerPrompt(
     "analyze_schema",
     {

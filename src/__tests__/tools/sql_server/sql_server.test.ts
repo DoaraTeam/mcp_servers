@@ -27,6 +27,11 @@ function registerAndCapture() {
       tools.set(name, handler);
       configs.set(name, config);
     },
+    // registerSqlServerTools() cũng đăng ký 1 resource + 1 prompt (không liên
+    // quan tới các test ở đây, chỉ cần no-op để registerSqlServerTools() chạy
+    // hết được mà không throw).
+    registerResource: () => {},
+    registerPrompt: () => {},
   } as unknown as McpServer;
   registerSqlServerTools(server);
   return { tools, configs };
@@ -185,6 +190,83 @@ describe("execute_write_query — injection guards", () => {
   });
 });
 
+describe("execute_ddl_query — injection guards", () => {
+  beforeEach(() => {
+    mockExecuteMcpQuery.mockResolvedValue({ content: [{ type: "text", text: "ok" }] });
+  });
+
+  it.each([
+    "CREATE TABLE movies (id INT PRIMARY KEY, name NVARCHAR(200))",
+    "ALTER TABLE movies ADD popularity FLOAT",
+  ])("allows a plain CREATE TABLE / ALTER TABLE statement: %s", async (queryText) => {
+    const { tools } = registerAndCapture();
+    const result = await tools.get("execute_ddl_query")!({ query: queryText }, EXTRA);
+
+    expect(result.isError).toBeFalsy();
+    expect(mockExecuteMcpQuery).toHaveBeenCalledWith(queryText, 50, { host: "db.internal" });
+  });
+
+  it("allows ALTER TABLE ... DROP COLUMN (structural change, not a whole-object drop)", async () => {
+    const { tools } = registerAndCapture();
+    const result = await tools.get("execute_ddl_query")!(
+      { query: "ALTER TABLE movies DROP COLUMN popularity" },
+      EXTRA,
+    );
+
+    expect(result.isError).toBeFalsy();
+    expect(mockExecuteMcpQuery).toHaveBeenCalled();
+  });
+
+  it.each(["INSERT INTO movies VALUES (1)", "SELECT * FROM movies", "DELETE FROM movies"])(
+    "rejects anything that isn't CREATE TABLE or ALTER TABLE: %s",
+    async (queryText) => {
+      const { tools } = registerAndCapture();
+      const result = await tools.get("execute_ddl_query")!({ query: queryText }, EXTRA);
+
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toContain("Only CREATE TABLE and ALTER TABLE");
+      expect(mockExecuteMcpQuery).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["ALTER TABLE Users DROP TABLE Orders", "ALTER TABLE Users DROP DATABASE mydb"])(
+    "blocks a whole-object DROP appearing inside an otherwise-valid ALTER TABLE statement (defense in depth): %s",
+    async (queryText) => {
+      const { tools } = registerAndCapture();
+      const result = await tools.get("execute_ddl_query")!({ query: queryText }, EXTRA);
+
+      expect(result.isError).toBe(true);
+      expect(result.content[0].text).toContain("DROP TABLE and DROP DATABASE are not permitted");
+      expect(mockExecuteMcpQuery).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(["TRUNCATE", "EXEC", "EXECUTE", "GRANT", "REVOKE", "DENY"])(
+    "blocks %s appearing inside an ALTER TABLE statement",
+    async (keyword) => {
+      const { tools } = registerAndCapture();
+      const result = await tools.get("execute_ddl_query")!(
+        { query: `ALTER TABLE movies ADD CONSTRAINT x CHECK (1=1) ${keyword} something` },
+        EXTRA,
+      );
+
+      expect(result.isError).toBe(true);
+      expect(mockExecuteMcpQuery).not.toHaveBeenCalled();
+    },
+  );
+
+  it("blocks stacked statements", async () => {
+    const { tools } = registerAndCapture();
+    const result = await tools.get("execute_ddl_query")!(
+      { query: "CREATE TABLE movies (id INT); DROP TABLE Orders" },
+      EXTRA,
+    );
+
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("Multiple SQL statements are not permitted");
+  });
+});
+
 describe("execute_stored_procedure — guards", () => {
   beforeEach(() => {
     mockExecuteMcpQuery.mockResolvedValue({ content: [{ type: "text", text: "ok" }] });
@@ -250,10 +332,10 @@ describe("risk annotations (Giai đoạn 3 — Risk Gate đọc field này để
     }
   });
 
-  it("marks write/exec tools with destructiveHint: true — these run UNGATED today, Risk Gate not built yet", () => {
+  it("marks write/DDL/exec tools with destructiveHint: true — these run UNGATED today, Risk Gate not built yet", () => {
     const { configs } = registerAndCapture();
 
-    for (const name of ["execute_write_query", "execute_stored_procedure"]) {
+    for (const name of ["execute_write_query", "execute_ddl_query", "execute_stored_procedure"]) {
       expect(configs.get(name)?.annotations).toEqual({ readOnlyHint: false, destructiveHint: true });
     }
   });
