@@ -25,6 +25,10 @@ function registerAndCapture() {
       tools.set(name, handler);
       configs.set(name, config);
     },
+    // registerSlackTools() cũng đăng ký 1 resource + 1 prompt (không liên
+    // quan tới các test ở đây, chỉ cần no-op để hàm chạy hết được mà không throw).
+    registerResource: () => {},
+    registerPrompt: () => {},
   } as unknown as McpServer;
   registerSlackTools(server);
   return { tools, configs };

@@ -29,6 +29,10 @@ function registerAndCapture() {
       tools.set(name, handler);
       configs.set(name, config);
     },
+    // registerGoogleDriveTools() cũng đăng ký 1 resource + 1 prompt (không
+    // liên quan tới các test ở đây, chỉ cần no-op để hàm chạy hết được mà không throw).
+    registerResource: () => {},
+    registerPrompt: () => {},
   } as unknown as McpServer;
   registerGoogleDriveTools(server);
   return { tools, configs };
