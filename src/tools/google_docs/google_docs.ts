@@ -13,6 +13,7 @@ interface DocContent {
 }
 
 interface GoogleDoc {
+  documentId?: string;
   title?: string;
   body?: { content?: DocContent[] };
 }
@@ -76,7 +77,47 @@ export function registerGoogleDocsTools(server: McpServer) {
     ),
   );
 
-  // 3. TOOL: REPLACE DOCUMENT TEXT (hành động — tìm & thay thế TẤT CẢ chỗ khớp, ghi đè nội dung thật)
+  // 3. TOOL: CREATE DOCUMENT (hành động — tạo document MỚI HOÀN TOÀN, không
+  // phải sửa document có sẵn — trước đây KHÔNG tồn tại tool này, khiến model
+  // phải tự bịa documentId để gọi append_document_text, luôn 404.)
+  server.registerTool(
+    "create_document",
+    {
+      description:
+        "Tạo 1 Google Doc MỚI HOÀN TOÀN với tiêu đề (và tuỳ chọn nội dung ban đầu), trả về link document vừa tạo. Dùng khi user muốn TẠO document mới. KHÔNG dùng append_document_text/replace_document_text cho việc này — 2 tool đó chỉ sửa được document ĐÃ TỒN TẠI (cần documentId thật), không tạo mới được.",
+      inputSchema: {
+        title: z.string().describe("Tiêu đề của document mới"),
+        text: z.string().optional().describe("Nội dung text ban đầu của document (tuỳ chọn)"),
+      },
+      // Giai đoạn 3 (HITL) sẽ chặn thật dựa vào destructiveHint — ở đây chỉ
+      // mới đánh dấu, CHƯA có gate nào enforce.
+      annotations: { readOnlyHint: false, destructiveHint: true },
+    },
+    withErrorHandling(
+      "create_document",
+      withAuthContext(PROVIDER, async ({ title, text }: { title: string; text?: string }, config: GoogleDocsConnectionConfig | undefined) => {
+        const doc = await docsFetch<GoogleDoc>("", config, {
+          method: "POST",
+          body: JSON.stringify({ title }),
+        });
+        if (!doc.documentId) {
+          throw new Error("Google Docs API không trả về documentId sau khi tạo document");
+        }
+
+        if (text) {
+          await docsFetch(`/${doc.documentId}:batchUpdate`, config, {
+            method: "POST",
+            body: JSON.stringify({ requests: [{ insertText: { endOfSegmentLocation: {}, text } }] }),
+          });
+        }
+
+        const link = `https://docs.google.com/document/d/${doc.documentId}/edit`;
+        return { content: [{ type: "text" as const, text: `Đã tạo document "${title}": ${link}` }] };
+      }),
+    ),
+  );
+
+  // 4. TOOL: REPLACE DOCUMENT TEXT (hành động — tìm & thay thế TẤT CẢ chỗ khớp, ghi đè nội dung thật)
   server.registerTool(
     "replace_document_text",
     {
@@ -118,7 +159,7 @@ export function registerGoogleDocsTools(server: McpServer) {
     ),
   );
 
-  // 4. PROMPT: DRAFT DOCUMENT
+  // 5. PROMPT: DRAFT DOCUMENT
   server.registerPrompt(
     "draft_document",
     {
@@ -130,7 +171,7 @@ export function registerGoogleDocsTools(server: McpServer) {
           role: "user",
           content: {
             type: "text",
-            text: "Please draft a professional document based on my raw notes, ensuring correct spelling and grammar. Then use append_document_text to save it."
+            text: "Please draft a professional document based on my raw notes, ensuring correct spelling and grammar. Then use create_document to save it as a new document (or append_document_text if I already gave you an existing document to add to)."
           }
         }]
       };
