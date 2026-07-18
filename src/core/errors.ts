@@ -2,14 +2,26 @@ import { createLogger } from "@/core/logger.js";
 
 const log = createLogger({ module: "tool" });
 
+// Mã HTTP kinh điển cho tình trạng TẠM THỜI (rate limit/gateway-quá tải) — nơi
+// thử lại sau vài trăm ms có cơ hội thành công thật. Dùng chung cho MỌI nơi
+// quyết định `retryable` trong file này, để khớp đúng 1 nguồn duy nhất với
+// slack-be/apps/orchestration/src/executor/tool-error-classifier.util.ts (bên
+// tiêu thụ envelope này) — 2 bên PHẢI đồng bộ tập mã này.
+export const RETRYABLE_HTTP_STATUS_CODES = new Set([429, 502, 503, 504]);
+
 /**
- * Base MCP Error class
+ * Base MCP Error class — `retryable` quyết định NGAY TẠI NƠI LỖI PHÁT SINH
+ * (nơi duy nhất biết chắc bản chất lỗi), không phải đoán lại từ xa ở
+ * slack-be. Mặc định `false` (AN TOÀN — đa số lỗi ứng dụng là cố định);
+ * chỉ set `true` ở đúng những chỗ biết chắc là tạm thời (VD upstream trả
+ * 429/502/503/504).
  */
 export class McpError extends Error {
   constructor(
     message: string,
     public readonly code: string,
-    public readonly details?: unknown
+    public readonly details?: unknown,
+    public readonly retryable: boolean = false
   ) {
     super(message);
     this.name = "McpError";
@@ -20,7 +32,12 @@ export class McpError extends Error {
       content: [
         {
           type: "text" as const,
-          text: `Error [${this.code}]: ${this.message}`,
+          text: JSON.stringify({
+            error: true,
+            retryable: this.retryable,
+            code: this.code,
+            message: this.message,
+          }),
         },
       ],
       isError: true,
@@ -32,38 +49,45 @@ export class McpError extends Error {
  * Tool execution error - when a tool fails during execution
  */
 export class ToolExecutionError extends McpError {
-  constructor(toolName: string, message: string, details?: unknown) {
-    super(message, `TOOL_EXECUTION_ERROR:${toolName}`, details);
+  constructor(toolName: string, message: string, details?: unknown, retryable = false) {
+    super(message, `TOOL_EXECUTION_ERROR:${toolName}`, details, retryable);
     this.name = "ToolExecutionError";
   }
 }
 
 /**
- * Validation error - when input validation fails
+ * Validation error - when input validation fails. Luôn cố định — dữ liệu
+ * input sai thì thử lại y hệt input đó vẫn sai y hệt, không có tham số
+ * `retryable` (không có ý nghĩa gì để override).
  */
 export class ValidationError extends McpError {
   constructor(message: string, details?: unknown) {
-    super(message, "VALIDATION_ERROR", details);
+    super(message, "VALIDATION_ERROR", details, false);
     this.name = "ValidationError";
   }
 }
 
 /**
- * Authentication error - when auth fails
+ * Authentication error - when auth fails. ĐA SỐ là cố định (chưa kết nối,
+ * token bị thu hồi — user phải tự kết nối lại), nhưng 1 trường hợp KHÔNG cố
+ * định: chính mcp-auth (service riêng) tạm thời quá tải/gateway lỗi khi ta
+ * gọi nó — nơi gọi (mcp-auth-client.ts) tự quyết `retryable` theo status
+ * code THẬT nhận được từ mcp-auth lúc đó.
  */
 export class AuthenticationError extends McpError {
-  constructor(message: string = "Authentication failed", details?: unknown) {
-    super(message, "AUTHENTICATION_ERROR", details);
+  constructor(message: string = "Authentication failed", details?: unknown, retryable = false) {
+    super(message, "AUTHENTICATION_ERROR", details, retryable);
     this.name = "AuthenticationError";
   }
 }
 
 /**
- * Not found error
+ * Not found error — luôn cố định, tài nguyên không tồn tại thì thử lại vẫn
+ * không tồn tại.
  */
 export class NotFoundError extends McpError {
   constructor(resource: string, details?: unknown) {
-    super(`${resource} not found`, "NOT_FOUND", details);
+    super(`${resource} not found`, "NOT_FOUND", details, false);
     this.name = "NotFoundError";
   }
 }
@@ -92,12 +116,19 @@ export function withErrorHandling<TArgs, TExtra, TResult>(
         return error.toResponse();
       }
 
+      // Lỗi KHÔNG được phân loại (không phải McpError) — không có cách nào
+      // biết chắc bản chất, mặc định `retryable: false` (AN TOÀN).
       const message = error instanceof Error ? error.message : String(error);
       return {
         content: [
           {
             type: "text" as const,
-            text: `Error in ${toolName}: ${message}`,
+            text: JSON.stringify({
+              error: true,
+              retryable: false,
+              code: `UNKNOWN_ERROR:${toolName}`,
+              message: `Error in ${toolName}: ${message}`,
+            }),
           },
         ],
         isError: true,

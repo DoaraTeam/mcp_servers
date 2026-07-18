@@ -1,4 +1,4 @@
-import { AuthenticationError } from "@/core/errors.js";
+import { AuthenticationError, RETRYABLE_HTTP_STATUS_CODES } from "@/core/errors.js";
 import { createLogger } from "@/core/logger.js";
 
 const log = createLogger({ module: "mcp-auth-client" });
@@ -64,7 +64,16 @@ export async function getAuthContextByProvider<T>(
   }
   if (!res.ok) {
     log.error({ ownerId, provider, status: res.status }, "mcp_auth request failed");
-    throw new AuthenticationError(`Không thể lấy credential cho ${provider} (HTTP ${res.status})`);
+    // Khác các case AuthenticationError khác trong file này (luôn cố định) —
+    // đây là lỗi CHÍNH mcp-auth trả về khi ta gọi nó, có thể TẠM THỜI (VD
+    // chính mcp-auth quá tải/gateway lỗi đúng lúc đó) — phân loại theo status
+    // THẬT nhận được, không mặc định cố định như constructor mặc định.
+    const retryable = RETRYABLE_HTTP_STATUS_CODES.has(res.status);
+    throw new AuthenticationError(
+      `Không thể lấy credential cho ${provider} (HTTP ${res.status})`,
+      undefined,
+      retryable,
+    );
   }
 
   const body = (await res.json()) as { data?: { config?: T } };
