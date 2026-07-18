@@ -6,6 +6,11 @@ services:
     environment:
       ACCEPT_EULA: "Y"
       MSSQL_SA_PASSWORD: ${MSSQL_SA_PASSWORD}
+    ports:
+      # Chỉ bind localhost — cần thiết khi chạy mcp_server ngoài Docker (local
+      # dev, `pnpm dev`), vì lúc đó nó không nằm chung network để gọi thẳng
+      # tên container "mssql". Không mở ra ngoài Internet kể cả trên server thật.
+      - "127.0.0.1:1433:1433"
     volumes:
       - mssql_data:/var/opt/mssql
     healthcheck:
