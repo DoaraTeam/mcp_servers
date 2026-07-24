@@ -22,6 +22,11 @@ interface ValuesResponse {
   values?: unknown[][];
 }
 
+interface CreatedSpreadsheet {
+  spreadsheetId?: string;
+  spreadsheetUrl?: string;
+}
+
 type CellValue = string | number | boolean;
 
 export function registerGoogleSheetsTools(server: McpServer) {
@@ -147,7 +152,45 @@ export function registerGoogleSheetsTools(server: McpServer) {
     ),
   );
 
-  // 5. PROMPT: FORMAT SHEET DATA
+  // 5. TOOL: CREATE SPREADSHEET (hành động — tạo spreadsheet MỚI HOÀN TOÀN,
+  // không phải sửa spreadsheet có sẵn — trước đây KHÔNG tồn tại tool này,
+  // khiến model phải tự bịa spreadsheetId để gọi read/write/append_sheet_values,
+  // luôn 404 — cùng lỗi đã gặp và sửa ở google_docs.ts::create_document.)
+  server.registerTool(
+    "create_spreadsheet",
+    {
+      description:
+        "Tạo 1 Google Spreadsheet MỚI HOÀN TOÀN với tiêu đề (và tuỳ chọn tên tab đầu tiên), trả về spreadsheetId + link. Dùng khi user muốn TẠO spreadsheet mới. KHÔNG dùng read/write/append_sheet_values cho việc này — các tool đó chỉ sửa được spreadsheet ĐÃ TỒN TẠI (cần spreadsheetId thật), không tạo mới được.",
+      inputSchema: {
+        title: z.string().describe("Tiêu đề của spreadsheet mới"),
+        sheetTitle: z.string().optional().describe("Tên tab đầu tiên, mặc định 'Sheet1' nếu không truyền"),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true },
+    },
+    withErrorHandling(
+      "create_spreadsheet",
+      withAuthContext(
+        PROVIDER,
+        async ({ title, sheetTitle }: { title: string; sheetTitle?: string }, config: GoogleSheetsConnectionConfig | undefined) => {
+          const spreadsheet = await sheetsFetch<CreatedSpreadsheet>("", config, {
+            method: "POST",
+            body: JSON.stringify({
+              properties: { title },
+              sheets: sheetTitle ? [{ properties: { title: sheetTitle } }] : undefined,
+            }),
+          });
+          if (!spreadsheet.spreadsheetId) {
+            throw new Error("Google Sheets API không trả về spreadsheetId sau khi tạo spreadsheet");
+          }
+          return {
+            content: [{ type: "text" as const, text: `Đã tạo spreadsheet "${title}": ${spreadsheet.spreadsheetUrl ?? spreadsheet.spreadsheetId}` }],
+          };
+        },
+      ),
+    ),
+  );
+
+  // 6. PROMPT: FORMAT SHEET DATA
   server.registerPrompt(
     "format_sheet_data",
     {

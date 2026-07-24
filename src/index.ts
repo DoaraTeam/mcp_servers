@@ -9,6 +9,7 @@ import { registerGoogleDocsTools } from "@/tools/google_docs/google_docs.js";
 import { registerGoogleMailTools } from "@/tools/google_mail/google_mail.js";
 import { registerGoogleDriveTools } from "@/tools/google_drive/google_drive.js";
 import { registerSlackTools } from "@/tools/slack/slack.js";
+import { registerNotionTools } from "@/tools/notion/notion.js";
 import { createLogger } from "@/core/logger.js";
 
 const log = createLogger({ module: "bootstrap" });
@@ -25,6 +26,7 @@ const agents: AgentMap = {
   google_mail: registerGoogleMailTools,
   google_drive: registerGoogleDriveTools,
   slack: registerSlackTools,
+  notion: registerNotionTools,
 };
 
 async function bootstrap() {

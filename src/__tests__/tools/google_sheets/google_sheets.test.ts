@@ -117,6 +117,41 @@ describe("append_sheet_values", () => {
   });
 });
 
+describe("create_spreadsheet", () => {
+  it("POSTs title (and optional first sheet title) and returns the spreadsheet link", async () => {
+    mockSheetsFetch.mockResolvedValue({ spreadsheetId: "new-1", spreadsheetUrl: "https://docs.google.com/spreadsheets/d/new-1" });
+
+    const { tools } = registerAndCapture();
+    const result = await tools.get("create_spreadsheet")!({ title: "Budget 2026", sheetTitle: "Jan" }, EXTRA);
+
+    expect(mockSheetsFetch).toHaveBeenCalledWith("", { access_token: "at-abc" }, {
+      method: "POST",
+      body: JSON.stringify({ properties: { title: "Budget 2026" }, sheets: [{ properties: { title: "Jan" } }] }),
+    });
+    expect(result.content[0].text).toBe('Đã tạo spreadsheet "Budget 2026": https://docs.google.com/spreadsheets/d/new-1');
+  });
+
+  it("omits the sheets array when no sheetTitle is given", async () => {
+    mockSheetsFetch.mockResolvedValue({ spreadsheetId: "new-1", spreadsheetUrl: "u" });
+
+    const { tools } = registerAndCapture();
+    await tools.get("create_spreadsheet")!({ title: "Budget 2026" }, EXTRA);
+
+    const body = JSON.parse((mockSheetsFetch.mock.calls[0]![2] as { body: string }).body);
+    expect(body.sheets).toBeUndefined();
+  });
+
+  it("throws when the Sheets API does not return a spreadsheetId", async () => {
+    mockSheetsFetch.mockResolvedValue({});
+
+    const { tools } = registerAndCapture();
+    const result = await tools.get("create_spreadsheet")!({ title: "Budget 2026" }, EXTRA);
+
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("không trả về spreadsheetId");
+  });
+});
+
 describe("credential wiring", () => {
   it("resolves connectionConfig via mcp-auth for provider 'google_sheets' using the caller's ownerId", async () => {
     mockSheetsFetch.mockResolvedValue({ properties: { title: "x" }, sheets: [] });
@@ -147,10 +182,10 @@ describe("risk annotations (Giai đoạn 3 — Risk Gate đọc field này để
     }
   });
 
-  it("marks write/append tools with destructiveHint: true — runs UNGATED today, Risk Gate not built yet", () => {
+  it("marks write/append/create tools with destructiveHint: true — runs UNGATED today, Risk Gate not built yet", () => {
     const { configs } = registerAndCapture();
 
-    for (const name of ["write_sheet_values", "append_sheet_values"]) {
+    for (const name of ["write_sheet_values", "append_sheet_values", "create_spreadsheet"]) {
       expect(configs.get(name)?.annotations).toEqual({ readOnlyHint: false, destructiveHint: true });
     }
   });

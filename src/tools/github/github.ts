@@ -11,6 +11,7 @@ interface GithubRepo {
   private: boolean;
   description: string | null;
   language: string | null;
+  stargazers_count: number;
 }
 
 interface GithubLabel {
@@ -29,6 +30,35 @@ interface GithubIssue {
 interface CreatedIssue {
   number: number;
   html_url: string;
+}
+
+interface GithubCommit {
+  sha: string;
+  commit: { message: string; author: { name: string; date: string } | null };
+  html_url: string;
+}
+
+interface GithubPullRequest {
+  number: number;
+  title: string;
+  state: string;
+  user: { login: string } | null;
+  created_at: string;
+  merged_at: string | null;
+  html_url: string;
+}
+
+interface GithubComment {
+  html_url: string;
+}
+
+interface GithubPullRequestFile {
+  filename: string;
+  status: string;
+  additions: number;
+  deletions: number;
+  changes: number;
+  patch?: string; // unified diff — GitHub bỏ field này nếu file quá lớn (binary/vượt giới hạn)
 }
 
 export function registerGithubTools(server: McpServer) {
@@ -50,6 +80,7 @@ export function registerGithubTools(server: McpServer) {
           private: r.private,
           description: r.description,
           language: r.language,
+          stars: r.stargazers_count,
         }));
         return { content: [{ type: "text" as const, text: JSON.stringify(summary, null, 2) }] };
       }),
@@ -118,7 +149,154 @@ export function registerGithubTools(server: McpServer) {
     ),
   );
 
-  // 4. RESOURCE: REPOSITORIES
+  // 4. TOOL: LIST COMMITS (dữ liệu thật — lịch sử commit của 1 repo/branch)
+  server.registerTool(
+    "list_commits",
+    {
+      description:
+        "Lấy danh sách commit THẬT (sha, message, tác giả, thời gian) của 1 repo, mới nhất trước. Dùng khi user hỏi commit mới nhất/gần đây là gì. Cần biết chính xác tên repo dạng 'owner/repo' — nếu chưa chắc, gọi list_repositories trước.",
+      inputSchema: {
+        repo: z.string().describe("Tên repo đầy đủ dạng 'owner/repo'"),
+        limit: z.number().int().min(1).max(100).optional().describe("Số commit tối đa, mặc định 10"),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    withErrorHandling(
+      "list_commits",
+      withAuthContext(PROVIDER, async ({ repo, limit }: { repo: string; limit?: number }, config: GithubConnectionConfig | undefined) => {
+        const commits = await githubFetch<GithubCommit[]>(`/repos/${repo}/commits?per_page=${limit ?? 10}`, config);
+        const summary = commits.map((c) => ({
+          sha: c.sha.slice(0, 7),
+          message: c.commit.message,
+          author: c.commit.author?.name ?? null,
+          date: c.commit.author?.date ?? null,
+          url: c.html_url,
+        }));
+        return { content: [{ type: "text" as const, text: JSON.stringify(summary, null, 2) }] };
+      }),
+    ),
+  );
+
+  // 5. TOOL: LIST PULL REQUESTS (dữ liệu thật — bao gồm PR đã merge, để đếm/lọc theo thời gian)
+  server.registerTool(
+    "list_pull_requests",
+    {
+      description:
+        "Lấy danh sách pull request THẬT (số hiệu, tiêu đề, trạng thái, có merge chưa, thời điểm tạo/merge) của 1 repo. Dùng khi user hỏi về PR đã merge/đang mở — TỰ lọc theo thời gian (VD 'tuần này') dựa vào merged_at/created_at trả về, tool này không tự lọc theo ngày. Cần biết chính xác tên repo dạng 'owner/repo'.",
+      inputSchema: {
+        repo: z.string().describe("Tên repo đầy đủ dạng 'owner/repo'"),
+        state: z.enum(["open", "closed", "all"]).optional().describe('Lọc theo trạng thái, mặc định "all" (PR đã merge nằm trong "closed")'),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    withErrorHandling(
+      "list_pull_requests",
+      withAuthContext(PROVIDER, async ({ repo, state }: { repo: string; state?: "open" | "closed" | "all" }, config: GithubConnectionConfig | undefined) => {
+        const prs = await githubFetch<GithubPullRequest[]>(
+          `/repos/${repo}/pulls?state=${state ?? "all"}&per_page=100`,
+          config,
+        );
+        const summary = prs.map((p) => ({
+          number: p.number,
+          title: p.title,
+          state: p.state,
+          merged: p.merged_at !== null,
+          author: p.user?.login ?? null,
+          createdAt: p.created_at,
+          mergedAt: p.merged_at,
+        }));
+        return { content: [{ type: "text" as const, text: JSON.stringify(summary, null, 2) }] };
+      }),
+    ),
+  );
+
+  // 6. TOOL: CLOSE ISSUE (hành động — GitHub REST API KHÔNG hỗ trợ xoá vĩnh
+  // viễn issue (chỉ có qua GraphQL với quyền admin) — "close" là hành động
+  // tương đương ĐÚNG THẬT trên GitHub cho ý định "xử lý xong/gỡ bỏ 1 issue",
+  // không giả vờ có tool "delete_issue" trong khi API không cho phép.)
+  server.registerTool(
+    "close_issue",
+    {
+      description:
+        "Đóng 1 issue trong 1 repo GitHub (GitHub REST API không hỗ trợ xoá vĩnh viễn issue — đóng là hành động tương đương đúng với khả năng thật của GitHub). Đây là hành động THAY ĐỔI dữ liệu thật — chỉ dùng khi user rõ ràng muốn đóng/xoá issue.",
+      inputSchema: {
+        repo: z.string().describe("Tên repo đầy đủ dạng 'owner/repo'"),
+        issueNumber: z.number().int().describe("Số hiệu issue cần đóng"),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true },
+    },
+    withErrorHandling(
+      "close_issue",
+      withAuthContext(PROVIDER, async ({ repo, issueNumber }: { repo: string; issueNumber: number }, config: GithubConnectionConfig | undefined) => {
+        await githubFetch(`/repos/${repo}/issues/${issueNumber}`, config, {
+          method: "PATCH",
+          body: JSON.stringify({ state: "closed" }),
+        });
+        return { content: [{ type: "text" as const, text: `Đã đóng issue #${issueNumber} trong ${repo}` }] };
+      }),
+    ),
+  );
+
+  // 7. TOOL: ADD ISSUE COMMENT (hành động — GitHub dùng CHUNG 1 API comment
+  // cho cả issue và PR, issueNumber ở đây có thể là số hiệu PR cũng được)
+  server.registerTool(
+    "add_issue_comment",
+    {
+      description:
+        "Thêm 1 bình luận vào issue hoặc pull request (GitHub dùng chung endpoint cho cả 2 — issueNumber truyền vào có thể là số hiệu PR). Đây là hành động THAY ĐỔI dữ liệu thật — chỉ dùng khi user rõ ràng muốn bình luận/trả lời.",
+      inputSchema: {
+        repo: z.string().describe("Tên repo đầy đủ dạng 'owner/repo'"),
+        issueNumber: z.number().int().describe("Số hiệu issue hoặc pull request cần bình luận"),
+        body: z.string().describe("Nội dung bình luận (Markdown)"),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true },
+    },
+    withErrorHandling(
+      "add_issue_comment",
+      withAuthContext(
+        PROVIDER,
+        async ({ repo, issueNumber, body }: { repo: string; issueNumber: number; body: string }, config: GithubConnectionConfig | undefined) => {
+          const comment = await githubFetch<GithubComment>(`/repos/${repo}/issues/${issueNumber}/comments`, config, {
+            method: "POST",
+            body: JSON.stringify({ body }),
+          });
+          return { content: [{ type: "text" as const, text: `Đã bình luận vào #${issueNumber} trong ${repo}: ${comment.html_url}` }] };
+        },
+      ),
+    ),
+  );
+
+  // 8. TOOL: GET PULL REQUEST FILES (dữ liệu thật — diff từng file, cần cho
+  // review_pr prompt bên dưới thật sự đọc được code, không chỉ gợi ý suông)
+  server.registerTool(
+    "get_pull_request_files",
+    {
+      description:
+        "Lấy danh sách file đã đổi trong 1 pull request, kèm diff dạng unified (patch) của từng file — dùng để ĐỌC CODE THẬT khi review PR. Cần biết chính xác tên repo dạng 'owner/repo' và số hiệu PR — nếu chưa chắc số hiệu, gọi list_pull_requests trước.",
+      inputSchema: {
+        repo: z.string().describe("Tên repo đầy đủ dạng 'owner/repo'"),
+        pullNumber: z.number().int().describe("Số hiệu pull request"),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    withErrorHandling(
+      "get_pull_request_files",
+      withAuthContext(PROVIDER, async ({ repo, pullNumber }: { repo: string; pullNumber: number }, config: GithubConnectionConfig | undefined) => {
+        const files = await githubFetch<GithubPullRequestFile[]>(`/repos/${repo}/pulls/${pullNumber}/files?per_page=100`, config);
+        const summary = files.map((f) => ({
+          filename: f.filename,
+          status: f.status,
+          additions: f.additions,
+          deletions: f.deletions,
+          changes: f.changes,
+          patch: f.patch ?? "(không có diff — file binary hoặc quá lớn)",
+        }));
+        return { content: [{ type: "text" as const, text: JSON.stringify(summary, null, 2) }] };
+      }),
+    ),
+  );
+
+  // 9. RESOURCE: REPOSITORIES
   server.registerResource(
     "github-repositories",
     "resource://github/repositories",
@@ -130,6 +308,7 @@ export function registerGithubTools(server: McpServer) {
         private: r.private,
         description: r.description,
         language: r.language,
+        stars: r.stargazers_count,
       }));
       return {
         contents: [{ uri: "resource://github/repositories", mimeType: "application/json", text: JSON.stringify(summary, null, 2) }]
@@ -137,7 +316,9 @@ export function registerGithubTools(server: McpServer) {
     })
   );
 
-  // 5. PROMPT: REVIEW PR
+  // 10. PROMPT: REVIEW PR — trước đây gợi ý "review code" nhưng KHÔNG có tool
+  // nào đọc được diff thật (chỉ list_pull_requests biết metadata) nên vô
+  // dụng trên thực tế; giờ trỏ đúng get_pull_request_files (mục 8).
   server.registerPrompt(
     "review_pr",
     {
@@ -152,7 +333,7 @@ export function registerGithubTools(server: McpServer) {
           role: "user",
           content: {
             type: "text",
-            text: `Please fetch the open pull requests for ${repo} and review the code for the latest one. Focus on security, performance, and best practices.`
+            text: `Please use list_pull_requests to find the latest open pull request for ${repo}, then use get_pull_request_files to read its actual diff and review the code. Focus on security, performance, and best practices.`
           }
         }]
       };
