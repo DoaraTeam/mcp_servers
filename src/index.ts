@@ -8,6 +8,7 @@ import { registerGoogleSheetsTools } from "@/tools/google_sheets/google_sheets.j
 import { registerGoogleDocsTools } from "@/tools/google_docs/google_docs.js";
 import { registerGoogleMailTools } from "@/tools/google_mail/google_mail.js";
 import { registerGoogleDriveTools } from "@/tools/google_drive/google_drive.js";
+import { registerGoogleCalendarTools } from "@/tools/google_calendar/google_calendar.js";
 import { registerSlackTools } from "@/tools/slack/slack.js";
 import { registerNotionTools } from "@/tools/notion/notion.js";
 import { createLogger } from "@/core/logger.js";
@@ -25,6 +26,7 @@ const agents: AgentMap = {
   google_docs: registerGoogleDocsTools,
   google_mail: registerGoogleMailTools,
   google_drive: registerGoogleDriveTools,
+  google_calendar: registerGoogleCalendarTools,
   slack: registerSlackTools,
   notion: registerNotionTools,
 };
