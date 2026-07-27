@@ -1,11 +1,12 @@
 import { AuthenticationError } from "@/core/errors.js";
 
-/** Config mcp-auth trả về cho provider "notion" — provider này KHÔNG phải
- * OAuth (mcp_auth/src/constants/providers.ts khai type "api_key"), user tự
- * dán Integration Token vào form lúc connect. Field duy nhất quan tâm là
- * chính token đó, KHÔNG có access_token/refresh_token như Google. */
+/** Config mcp-auth trả về cho provider "notion" — ĐÃ đổi từ "api_key" (Internal
+ * Integration, dán tay token) sang OAuth thật (Public Integration,
+ * mcp_auth/src/constants/providers.ts) để đồng bộ trải nghiệm với Google/Slack/
+ * GitHub. Field quan tâm giờ là access_token (mcp-auth tự lo phần OAuth,
+ * Notion không có refresh_token/hết hạn — xem services/oauth/notion.ts). */
 export interface NotionConnectionConfig {
-  api_key?: string;
+  access_token?: string;
 }
 
 const NOTION_API_BASE = "https://api.notion.com/v1";
@@ -14,7 +15,7 @@ const NOTION_API_BASE = "https://api.notion.com/v1";
 const NOTION_VERSION = "2022-06-28";
 
 function resolveToken(config?: NotionConnectionConfig): string {
-  const token = config?.api_key;
+  const token = config?.access_token;
   if (!token) {
     throw new AuthenticationError("Chưa kết nối Notion. Vào Settings để kết nối trước.");
   }

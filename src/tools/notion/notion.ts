@@ -118,6 +118,24 @@ function extractDatabaseEntry(page: NotionPage): Record<string, unknown> {
   return entry;
 }
 
+// Notion ID (page/block/database) luôn ở dạng UUID (có hoặc không có dấu
+// gạch ngang). Bug THẬT gặp qua sử dụng: model bỏ qua search_notion/
+// query_database, tự bịa 1 chuỗi giống tên (VD parentPageId="top_products",
+// không hề xuất hiện trong câu hỏi gốc — model tự đặt) thay vì ID thật, Notion
+// API trả lỗi 400 khó hiểu. Chặn NGAY tại đây — TRƯỚC KHI gọi API thật (và
+// trước cả khi tốn 1 lượt HITL approval cho tool destructive) — với thông báo
+// đủ rõ để model tự sửa bằng cách gọi search_notion/query_database, thay vì
+// thử lại y hệt và nhận đúng lỗi 400 khó hiểu lần nữa.
+const NOTION_ID_PATTERN = /^[0-9a-f]{8}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{4}-?[0-9a-f]{12}$/i;
+
+function assertValidNotionId(id: string, paramName: string): void {
+  if (!NOTION_ID_PATTERN.test(id)) {
+    throw new Error(
+      `${paramName}="${id}" không phải Notion ID hợp lệ (phải là UUID) — có vẻ đang dùng TÊN/mô tả thay vì ID thật. Gọi search_notion (page) hoặc query_database (database) trước để lấy đúng ID, không tự đặt/suy ra.`,
+    );
+  }
+}
+
 function paragraphBlock(text: string) {
   return {
     object: "block" as const,
@@ -127,15 +145,20 @@ function paragraphBlock(text: string) {
 }
 
 export function registerNotionTools(server: McpServer) {
-  // 1. TOOL: SEARCH NOTION (khám phá — tìm page theo tiêu đề, cần trước khi
-  // đọc/ghi vì Notion không có URL "biết trước" như Docs/Sheets — id phải tra ra)
+  // 1. TOOL: SEARCH NOTION (khám phá — tìm CẢ page LẪN database theo tiêu đề,
+  // cần trước khi đọc/ghi vì Notion không có URL "biết trước" như Docs/Sheets
+  // — id phải tra ra. Trước đây lọc CHỈ page (filter object=page), nhưng
+  // query_database lại mô tả "gọi search_notion trước để tìm database" — mâu
+  // thuẫn, database KHÔNG BAO GIỜ được trả về. Bỏ filter, trả kèm `type` để
+  // model biết đi tiếp bằng get_page_content/append/update (page) hay
+  // query_database (database).)
   server.registerTool(
     "search_notion",
     {
       description:
-        "Tìm trang (page) Notion theo tiêu đề/từ khoá, trả về id + tiêu đề + url của các trang khớp. Dùng khi user nhắc tên trang bằng chữ (VD 'trang Roadmap') thay vì cho sẵn pageId — PHẢI gọi tool này trước để lấy đúng pageId, không tự bịa.",
+        "Tìm page HOẶC database Notion theo tiêu đề/từ khoá, trả về id + tiêu đề + url + type ('page' hoặc 'database') của các kết quả khớp. Dùng khi user nhắc tên trang/database bằng chữ (VD 'trang Roadmap', 'database Tasks') thay vì cho sẵn ID — PHẢI gọi tool này trước để lấy đúng ID, không tự bịa. Kết quả type='page' thì dùng get_page_content/append_page_content/update_block tiếp; type='database' thì dùng query_database tiếp.",
       inputSchema: {
-        query: z.string().describe("Từ khoá tìm kiếm, khớp theo tiêu đề trang"),
+        query: z.string().describe("Từ khoá tìm kiếm, khớp theo tiêu đề"),
       },
       annotations: { readOnlyHint: true },
     },
@@ -144,9 +167,14 @@ export function registerNotionTools(server: McpServer) {
       withAuthContext(PROVIDER, async ({ query }: { query: string }, config: NotionConnectionConfig | undefined) => {
         const result = await notionFetch<NotionSearchResponse>("/search", config, {
           method: "POST",
-          body: JSON.stringify({ query, filter: { value: "page", property: "object" } }),
+          body: JSON.stringify({ query }),
         });
-        const pages = result.results.map((p) => ({ pageId: p.id, title: extractPageTitle(p), url: p.url }));
+        const pages = result.results.map((p) => ({
+          pageId: p.id,
+          title: extractPageTitle(p),
+          url: p.url,
+          type: p.object === "database" ? "database" : "page",
+        }));
         return { content: [{ type: "text" as const, text: JSON.stringify(pages, null, 2) }] };
       }),
     ),
@@ -166,6 +194,7 @@ export function registerNotionTools(server: McpServer) {
     withErrorHandling(
       "get_page_content",
       withAuthContext(PROVIDER, async ({ pageId }: { pageId: string }, config: NotionConnectionConfig | undefined) => {
+        assertValidNotionId(pageId, "pageId");
         const result = await notionFetch<NotionBlockChildrenResponse>(`/blocks/${pageId}/children?page_size=100`, config);
         const blocks = result.results
           .map((b) => ({ blockId: b.id, type: b.type, text: extractBlockText(b) }))
@@ -197,6 +226,7 @@ export function registerNotionTools(server: McpServer) {
           { parentPageId, title, text }: { parentPageId: string; title: string; text?: string },
           config: NotionConnectionConfig | undefined,
         ) => {
+          assertValidNotionId(parentPageId, "parentPageId");
           const page = await notionFetch<NotionPage>("/pages", config, {
             method: "POST",
             body: JSON.stringify({
@@ -226,6 +256,7 @@ export function registerNotionTools(server: McpServer) {
     withErrorHandling(
       "append_page_content",
       withAuthContext(PROVIDER, async ({ pageId, text }: { pageId: string; text: string }, config: NotionConnectionConfig | undefined) => {
+        assertValidNotionId(pageId, "pageId");
         await notionFetch(`/blocks/${pageId}/children`, config, {
           method: "PATCH",
           body: JSON.stringify({ children: [paragraphBlock(text)] }),
@@ -259,6 +290,7 @@ export function registerNotionTools(server: McpServer) {
           { blockId, blockType, text }: { blockId: string; blockType: string; text: string },
           config: NotionConnectionConfig | undefined,
         ) => {
+          assertValidNotionId(blockId, "blockId");
           await notionFetch(`/blocks/${blockId}`, config, {
             method: "PATCH",
             body: JSON.stringify({ [blockType]: { rich_text: [{ type: "text", text: { content: text } }] } }),
@@ -292,6 +324,7 @@ export function registerNotionTools(server: McpServer) {
           { databaseId, filter, pageSize }: { databaseId: string; filter?: Record<string, unknown>; pageSize?: number },
           config: NotionConnectionConfig | undefined,
         ) => {
+          assertValidNotionId(databaseId, "databaseId");
           const result = await notionFetch<NotionDatabaseQueryResponse>(`/databases/${databaseId}/query`, config, {
             method: "POST",
             body: JSON.stringify({ filter, page_size: pageSize ?? 50 }),

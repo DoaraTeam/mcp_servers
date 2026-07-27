@@ -1,0 +1,62 @@
+import { describe, it, expect, vi, beforeEach } from "vitest";
+import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+
+const mockRunPythonSandboxed = vi.hoisted(() => vi.fn());
+
+vi.mock("@/tools/compute/utils/run-python-sandboxed.js", () => ({
+  runPythonSandboxed: mockRunPythonSandboxed,
+}));
+
+import { registerComputeTools } from "@/tools/compute/compute.js";
+
+type ToolHandler = (args: unknown, extra: unknown) => Promise<{ content: { type: string; text: string }[]; isError?: boolean }>;
+type ToolConfig = { annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean } };
+
+function registerAndCapture() {
+  const tools = new Map<string, ToolHandler>();
+  const configs = new Map<string, ToolConfig>();
+  const server = {
+    registerTool: (name: string, config: ToolConfig, handler: ToolHandler) => {
+      tools.set(name, handler);
+      configs.set(name, config);
+    },
+  } as unknown as McpServer;
+  registerComputeTools(server);
+  return { tools, configs };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+});
+
+describe("run_python", () => {
+  it("forwards code and timeoutMs to runPythonSandboxed and returns the result as JSON — no auth context needed (unlike every other domain)", async () => {
+    mockRunPythonSandboxed.mockResolvedValue({ stdout: "3\n", stderr: "", exitCode: 0, timedOut: false });
+
+    const { tools } = registerAndCapture();
+    // "extra" (auth info) không hề được dùng — compute không có owner/credential
+    // nào để lấy qua mcp-auth, khác mọi domain khác trong repo.
+    const result = await tools.get("run_python")!({ code: "print(1+2)", timeoutMs: 5000 }, {});
+
+    expect(mockRunPythonSandboxed).toHaveBeenCalledWith("print(1+2)", 5000);
+    expect(JSON.parse(result.content[0].text)).toEqual({ stdout: "3\n", stderr: "", exitCode: 0, timedOut: false });
+  });
+
+  it("fails cleanly (isError, no crash) when runPythonSandboxed rejects — e.g. blocked pattern or spawn failure", async () => {
+    mockRunPythonSandboxed.mockRejectedValue(new Error("Code chứa pattern bị chặn (khớp /\\bimport\\s+os\\b/)"));
+
+    const { tools } = registerAndCapture();
+    const result = await tools.get("run_python")!({ code: "import os" }, {});
+
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("pattern bị chặn");
+  });
+});
+
+describe("risk annotations (Giai đoạn 3 — Risk Gate đọc field này để chặn tool nguy hiểm)", () => {
+  it("marks run_python with destructiveHint: true — subprocess-level sandbox only, not container isolation, runs UNGATED today", () => {
+    const { configs } = registerAndCapture();
+
+    expect(configs.get("run_python")?.annotations).toEqual({ readOnlyHint: false, destructiveHint: true });
+  });
+});

@@ -32,16 +32,26 @@ function registerAndCapture() {
 
 const EXTRA = { authInfo: { extra: { ownerId: "user-1" } } };
 
+// UUID thật (có dấu gạch ngang) — bắt buộc từ khi thêm assertValidNotionId(),
+// dùng ID giả dạng "page-1" như trước sẽ tự bị chặn ngay ở validation mới.
+const PAGE_ID = "11111111-1111-4111-8111-111111111111";
+const BLOCK_ID_1 = "22222222-2222-4222-8222-222222222222";
+const BLOCK_ID_2 = "33333333-3333-4333-8333-333333333333";
+const DB_ID = "44444444-4444-4444-8444-444444444444";
+const ROW_ID = "55555555-5555-4555-8555-555555555555";
+const PARENT_ID = "66666666-6666-4666-8666-666666666666";
+const NEW_PAGE_ID = "77777777-7777-4777-8777-777777777777";
+
 beforeEach(() => {
   vi.clearAllMocks();
-  mockGetAuthContextByProvider.mockResolvedValue({ api_key: "secret_abc" });
+  mockGetAuthContextByProvider.mockResolvedValue({ access_token: "at-abc" });
 });
 
 describe("search_notion", () => {
-  it("extracts pageId/title/url from search results, finding the title property regardless of its key name", async () => {
+  it("searches WITHOUT an object filter (finds both page and database) and tags each result with type", async () => {
     mockNotionFetch.mockResolvedValue({
       results: [
-        { id: "page-1", url: "https://notion.so/page-1", properties: { Name: { type: "title", title: [{ plain_text: "Roadmap" }] } } },
+        { id: PAGE_ID, object: "page", url: "https://notion.so/page-1", properties: { Name: { type: "title", title: [{ plain_text: "Roadmap" }] } } },
       ],
     });
 
@@ -50,14 +60,29 @@ describe("search_notion", () => {
 
     expect(mockNotionFetch).toHaveBeenCalledWith(
       "/search",
-      { api_key: "secret_abc" },
-      { method: "POST", body: JSON.stringify({ query: "Roadmap", filter: { value: "page", property: "object" } }) },
+      { access_token: "at-abc" },
+      { method: "POST", body: JSON.stringify({ query: "Roadmap" }) },
     );
-    expect(JSON.parse(result.content[0].text)).toEqual([{ pageId: "page-1", title: "Roadmap", url: "https://notion.so/page-1" }]);
+    expect(JSON.parse(result.content[0].text)).toEqual([
+      { pageId: PAGE_ID, title: "Roadmap", url: "https://notion.so/page-1", type: "page" },
+    ]);
+  });
+
+  it("tags database results with type: 'database' — fixes the mismatch where query_database told the model to use search_notion to find databases, but the old page-only filter made that impossible", async () => {
+    mockNotionFetch.mockResolvedValue({
+      results: [{ id: DB_ID, object: "database", url: "https://notion.so/db-1", properties: { Name: { type: "title", title: [{ plain_text: "Tasks" }] } } }],
+    });
+
+    const { tools } = registerAndCapture();
+    const result = await tools.get("search_notion")!({ query: "Tasks" }, EXTRA);
+
+    expect(JSON.parse(result.content[0].text)).toEqual([
+      { pageId: DB_ID, title: "Tasks", url: "https://notion.so/db-1", type: "database" },
+    ]);
   });
 
   it("falls back to a placeholder title when no property has type 'title'", async () => {
-    mockNotionFetch.mockResolvedValue({ results: [{ id: "page-1", url: "u", properties: {} }] });
+    mockNotionFetch.mockResolvedValue({ results: [{ id: PAGE_ID, object: "page", url: "u", properties: {} }] });
 
     const { tools } = registerAndCapture();
     const result = await tools.get("search_notion")!({ query: "x" }, EXTRA);
@@ -70,33 +95,42 @@ describe("get_page_content", () => {
   it("returns blockId/type/text per block so update_block can target a specific block later", async () => {
     mockNotionFetch.mockResolvedValue({
       results: [
-        { id: "b1", type: "heading_1", heading_1: { rich_text: [{ plain_text: "Title" }] } },
-        { id: "b2", type: "paragraph", paragraph: { rich_text: [{ plain_text: "Hello " }, { plain_text: "world" }] } },
+        { id: BLOCK_ID_1, type: "heading_1", heading_1: { rich_text: [{ plain_text: "Title" }] } },
+        { id: BLOCK_ID_2, type: "paragraph", paragraph: { rich_text: [{ plain_text: "Hello " }, { plain_text: "world" }] } },
       ],
     });
 
     const { tools } = registerAndCapture();
-    const result = await tools.get("get_page_content")!({ pageId: "page-1" }, EXTRA);
+    const result = await tools.get("get_page_content")!({ pageId: PAGE_ID }, EXTRA);
 
-    expect(mockNotionFetch).toHaveBeenCalledWith("/blocks/page-1/children?page_size=100", { api_key: "secret_abc" });
+    expect(mockNotionFetch).toHaveBeenCalledWith(`/blocks/${PAGE_ID}/children?page_size=100`, { access_token: "at-abc" });
     expect(JSON.parse(result.content[0].text)).toEqual([
-      { blockId: "b1", type: "heading_1", text: "Title" },
-      { blockId: "b2", type: "paragraph", text: "Hello world" },
+      { blockId: BLOCK_ID_1, type: "heading_1", text: "Title" },
+      { blockId: BLOCK_ID_2, type: "paragraph", text: "Hello world" },
     ]);
   });
 
   it("skips block types it doesn't recognize (empty text) instead of throwing", async () => {
     mockNotionFetch.mockResolvedValue({
       results: [
-        { id: "b1", type: "image", image: { file: { url: "x" } } },
-        { id: "b2", type: "paragraph", paragraph: { rich_text: [{ plain_text: "kept" }] } },
+        { id: BLOCK_ID_1, type: "image", image: { file: { url: "x" } } },
+        { id: BLOCK_ID_2, type: "paragraph", paragraph: { rich_text: [{ plain_text: "kept" }] } },
       ],
     });
 
     const { tools } = registerAndCapture();
-    const result = await tools.get("get_page_content")!({ pageId: "page-1" }, EXTRA);
+    const result = await tools.get("get_page_content")!({ pageId: PAGE_ID }, EXTRA);
 
-    expect(JSON.parse(result.content[0].text)).toEqual([{ blockId: "b2", type: "paragraph", text: "kept" }]);
+    expect(JSON.parse(result.content[0].text)).toEqual([{ blockId: BLOCK_ID_2, type: "paragraph", text: "kept" }]);
+  });
+
+  it("rejects a non-UUID pageId WITHOUT calling the Notion API — the real bug found live: model invented \"top_products\" instead of calling search_notion", async () => {
+    const { tools } = registerAndCapture();
+    const result = await tools.get("get_page_content")!({ pageId: "top_products" }, EXTRA);
+
+    expect(mockNotionFetch).not.toHaveBeenCalled();
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("không phải Notion ID hợp lệ");
   });
 });
 
@@ -105,13 +139,22 @@ describe("update_block", () => {
     mockNotionFetch.mockResolvedValue({});
 
     const { tools } = registerAndCapture();
-    const result = await tools.get("update_block")!({ blockId: "b1", blockType: "heading_1", text: "New title" }, EXTRA);
+    const result = await tools.get("update_block")!({ blockId: BLOCK_ID_1, blockType: "heading_1", text: "New title" }, EXTRA);
 
-    expect(mockNotionFetch).toHaveBeenCalledWith("/blocks/b1", { api_key: "secret_abc" }, {
+    expect(mockNotionFetch).toHaveBeenCalledWith(`/blocks/${BLOCK_ID_1}`, { access_token: "at-abc" }, {
       method: "PATCH",
       body: JSON.stringify({ heading_1: { rich_text: [{ type: "text", text: { content: "New title" } }] } }),
     });
     expect(result.content[0].text).toBe("Đã cập nhật nội dung block");
+  });
+
+  it("rejects a non-UUID blockId WITHOUT calling the Notion API", async () => {
+    const { tools } = registerAndCapture();
+    const result = await tools.get("update_block")!({ blockId: "my-block", blockType: "paragraph", text: "x" }, EXTRA);
+
+    expect(mockNotionFetch).not.toHaveBeenCalled();
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("không phải Notion ID hợp lệ");
   });
 });
 
@@ -120,7 +163,7 @@ describe("query_database", () => {
     mockNotionFetch.mockResolvedValue({
       results: [
         {
-          id: "row-1",
+          id: ROW_ID,
           url: "https://notion.so/row-1",
           properties: {
             Name: { type: "title", title: [{ plain_text: "Fix login bug" }] },
@@ -134,15 +177,15 @@ describe("query_database", () => {
     });
 
     const { tools } = registerAndCapture();
-    const result = await tools.get("query_database")!({ databaseId: "db-1" }, EXTRA);
+    const result = await tools.get("query_database")!({ databaseId: DB_ID }, EXTRA);
 
-    expect(mockNotionFetch).toHaveBeenCalledWith("/databases/db-1/query", { api_key: "secret_abc" }, {
+    expect(mockNotionFetch).toHaveBeenCalledWith(`/databases/${DB_ID}/query`, { access_token: "at-abc" }, {
       method: "POST",
       body: JSON.stringify({ filter: undefined, page_size: 50 }),
     });
     expect(JSON.parse(result.content[0].text)).toEqual([
       {
-        pageId: "row-1",
+        pageId: ROW_ID,
         url: "https://notion.so/row-1",
         Name: "Fix login bug",
         Status: "In Progress",
@@ -158,9 +201,9 @@ describe("query_database", () => {
     const filter = { property: "Status", status: { equals: "Done" } };
 
     const { tools } = registerAndCapture();
-    await tools.get("query_database")!({ databaseId: "db-1", filter, pageSize: 10 }, EXTRA);
+    await tools.get("query_database")!({ databaseId: DB_ID, filter, pageSize: 10 }, EXTRA);
 
-    expect(mockNotionFetch).toHaveBeenCalledWith("/databases/db-1/query", { api_key: "secret_abc" }, {
+    expect(mockNotionFetch).toHaveBeenCalledWith(`/databases/${DB_ID}/query`, { access_token: "at-abc" }, {
       method: "POST",
       body: JSON.stringify({ filter, page_size: 10 }),
     });
@@ -168,27 +211,36 @@ describe("query_database", () => {
 
   it("falls back to the raw property object for unrecognized property types", async () => {
     mockNotionFetch.mockResolvedValue({
-      results: [{ id: "row-1", properties: { Weird: { type: "formula", formula: { string: "x" } } } }],
+      results: [{ id: ROW_ID, properties: { Weird: { type: "formula", formula: { string: "x" } } } }],
     });
 
     const { tools } = registerAndCapture();
-    const result = await tools.get("query_database")!({ databaseId: "db-1" }, EXTRA);
+    const result = await tools.get("query_database")!({ databaseId: DB_ID }, EXTRA);
 
     expect(JSON.parse(result.content[0].text)[0].Weird).toEqual({ type: "formula", formula: { string: "x" } });
+  });
+
+  it("rejects a non-UUID databaseId WITHOUT calling the Notion API", async () => {
+    const { tools } = registerAndCapture();
+    const result = await tools.get("query_database")!({ databaseId: "top_products" }, EXTRA);
+
+    expect(mockNotionFetch).not.toHaveBeenCalled();
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("không phải Notion ID hợp lệ");
   });
 });
 
 describe("create_page", () => {
   it("creates the page under parentPageId with title and initial text as a paragraph block", async () => {
-    mockNotionFetch.mockResolvedValue({ id: "new-page-1", url: "https://notion.so/new-page-1" });
+    mockNotionFetch.mockResolvedValue({ id: NEW_PAGE_ID, url: "https://notion.so/new-page-1" });
 
     const { tools } = registerAndCapture();
-    const result = await tools.get("create_page")!({ parentPageId: "parent-1", title: "Retro", text: "nội dung ban đầu" }, EXTRA);
+    const result = await tools.get("create_page")!({ parentPageId: PARENT_ID, title: "Retro", text: "nội dung ban đầu" }, EXTRA);
 
-    expect(mockNotionFetch).toHaveBeenCalledWith("/pages", { api_key: "secret_abc" }, {
+    expect(mockNotionFetch).toHaveBeenCalledWith("/pages", { access_token: "at-abc" }, {
       method: "POST",
       body: JSON.stringify({
-        parent: { page_id: "parent-1" },
+        parent: { page_id: PARENT_ID },
         properties: { title: { title: [{ text: { content: "Retro" } }] } },
         children: [{ object: "block", type: "paragraph", paragraph: { rich_text: [{ type: "text", text: { content: "nội dung ban đầu" } }] } }],
       }),
@@ -197,13 +249,23 @@ describe("create_page", () => {
   });
 
   it("omits children entirely when no initial text is given", async () => {
-    mockNotionFetch.mockResolvedValue({ id: "new-page-1", url: "u" });
+    mockNotionFetch.mockResolvedValue({ id: NEW_PAGE_ID, url: "u" });
 
     const { tools } = registerAndCapture();
-    await tools.get("create_page")!({ parentPageId: "parent-1", title: "Retro" }, EXTRA);
+    await tools.get("create_page")!({ parentPageId: PARENT_ID, title: "Retro" }, EXTRA);
 
     const body = JSON.parse((mockNotionFetch.mock.calls[0]![2] as { body: string }).body);
     expect(body.children).toBeUndefined();
+  });
+
+  it("rejects a non-UUID parentPageId WITHOUT calling the Notion API — the real bug found live: prompt was 'tạo cho t 1 trang notion tổng hợp top 5 sản phẩm bán chạy', model invented parentPageId=\"top_products\" (a name that isn't even in the prompt) instead of calling search_notion first", async () => {
+    const { tools } = registerAndCapture();
+    const result = await tools.get("create_page")!({ parentPageId: "top_products", title: "Top sản phẩm" }, EXTRA);
+
+    expect(mockNotionFetch).not.toHaveBeenCalled();
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("không phải Notion ID hợp lệ");
+    expect(result.content[0].text).toContain("search_notion");
   });
 });
 
@@ -212,13 +274,22 @@ describe("append_page_content", () => {
     mockNotionFetch.mockResolvedValue({});
 
     const { tools } = registerAndCapture();
-    const result = await tools.get("append_page_content")!({ pageId: "page-1", text: "thêm dòng này" }, EXTRA);
+    const result = await tools.get("append_page_content")!({ pageId: PAGE_ID, text: "thêm dòng này" }, EXTRA);
 
-    expect(mockNotionFetch).toHaveBeenCalledWith("/blocks/page-1/children", { api_key: "secret_abc" }, {
+    expect(mockNotionFetch).toHaveBeenCalledWith(`/blocks/${PAGE_ID}/children`, { access_token: "at-abc" }, {
       method: "PATCH",
       body: JSON.stringify({ children: [{ object: "block", type: "paragraph", paragraph: { rich_text: [{ type: "text", text: { content: "thêm dòng này" } }] } }] }),
     });
     expect(result.content[0].text).toBe("Đã thêm nội dung vào cuối trang");
+  });
+
+  it("rejects a non-UUID pageId WITHOUT calling the Notion API", async () => {
+    const { tools } = registerAndCapture();
+    const result = await tools.get("append_page_content")!({ pageId: "my-page", text: "x" }, EXTRA);
+
+    expect(mockNotionFetch).not.toHaveBeenCalled();
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("không phải Notion ID hợp lệ");
   });
 });
 
