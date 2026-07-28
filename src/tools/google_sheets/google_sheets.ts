@@ -37,7 +37,7 @@ export function registerGoogleSheetsTools(server: McpServer) {
       description:
         "Lấy tên spreadsheet và danh sách các tab/sheet bên trong (tên, sheetId, số dòng/cột). Dùng khi user hỏi 1 spreadsheet có những tab nào, hoặc cần biết đúng tên tab trước khi gọi read_sheet_values/write_sheet_values/append_sheet_values. KHÔNG dùng để đọc dữ liệu ô cụ thể.",
       inputSchema: {
-        spreadsheetId: z.string().describe("ID của spreadsheet, lấy từ URL Google Sheets (đoạn giữa /d/ và /edit)"),
+        spreadsheetId: z.string().describe("ID của spreadsheet — nếu user đưa nguyên URL (VD https://docs.google.com/spreadsheets/d/XXX/edit?gid=123#gid=123), CHỈ lấy đúng đoạn XXX giữa /d/ và /edit, KHÔNG lấy kèm phần ?gid=/#gid= hay bất kỳ phần nào khác của URL"),
       },
       annotations: { readOnlyHint: true },
     },
@@ -69,7 +69,7 @@ export function registerGoogleSheetsTools(server: McpServer) {
       description:
         "Đọc dữ liệu THẬT trong 1 vùng ô (range) của spreadsheet, VD 'Sheet1!A1:D10'. Cần biết đúng tên tab — nếu chưa chắc, gọi get_spreadsheet_info trước.",
       inputSchema: {
-        spreadsheetId: z.string().describe("ID của spreadsheet"),
+        spreadsheetId: z.string().describe("ID của spreadsheet — nếu user đưa nguyên URL (VD https://docs.google.com/spreadsheets/d/XXX/edit?gid=123#gid=123), CHỈ lấy đúng đoạn XXX giữa /d/ và /edit, KHÔNG lấy kèm phần ?gid=/#gid= hay bất kỳ phần nào khác của URL"),
         range: z.string().describe("Vùng ô dạng A1 notation, VD 'Sheet1!A1:D10' hoặc 'Sheet1' để lấy cả tab"),
       },
       annotations: { readOnlyHint: true },
@@ -90,7 +90,7 @@ export function registerGoogleSheetsTools(server: McpServer) {
       description:
         "Ghi đè dữ liệu lên 1 vùng ô (range) của spreadsheet, thay thế mọi giá trị cũ trong vùng đó. Đây là hành động THAY ĐỔI dữ liệu thật — chỉ dùng khi user rõ ràng muốn cập nhật/ghi dữ liệu, không tự ý gọi khi chỉ đang hỏi thông tin.",
       inputSchema: {
-        spreadsheetId: z.string().describe("ID của spreadsheet"),
+        spreadsheetId: z.string().describe("ID của spreadsheet — nếu user đưa nguyên URL (VD https://docs.google.com/spreadsheets/d/XXX/edit?gid=123#gid=123), CHỈ lấy đúng đoạn XXX giữa /d/ và /edit, KHÔNG lấy kèm phần ?gid=/#gid= hay bất kỳ phần nào khác của URL"),
         range: z.string().describe("Vùng ô bắt đầu ghi, VD 'Sheet1!A1'"),
         values: z
           .array(z.array(z.union([z.string(), z.number(), z.boolean()])))
@@ -125,7 +125,7 @@ export function registerGoogleSheetsTools(server: McpServer) {
       description:
         "Thêm dòng dữ liệu mới vào CUỐI 1 tab/vùng của spreadsheet, không ghi đè dữ liệu đã có. Dùng khi user muốn thêm bản ghi mới (VD thêm 1 dòng log, 1 đơn hàng) mà không muốn mất dữ liệu cũ.",
       inputSchema: {
-        spreadsheetId: z.string().describe("ID của spreadsheet"),
+        spreadsheetId: z.string().describe("ID của spreadsheet — nếu user đưa nguyên URL (VD https://docs.google.com/spreadsheets/d/XXX/edit?gid=123#gid=123), CHỈ lấy đúng đoạn XXX giữa /d/ và /edit, KHÔNG lấy kèm phần ?gid=/#gid= hay bất kỳ phần nào khác của URL"),
         range: z.string().describe("Tab/vùng để append vào, VD 'Sheet1' hoặc 'Sheet1!A1'"),
         values: z
           .array(z.array(z.union([z.string(), z.number(), z.boolean()])))

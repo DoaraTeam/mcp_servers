@@ -37,7 +37,7 @@ export function registerGoogleDocsTools(server: McpServer) {
       description:
         "Đọc toàn bộ nội dung text THẬT của 1 Google Doc. Dùng khi user hỏi nội dung tài liệu, hoặc cần đọc trước khi thêm/thay thế text (append_document_text/replace_document_text).",
       inputSchema: {
-        documentId: z.string().describe("ID của document, lấy từ URL Google Docs (đoạn giữa /d/ và /edit)"),
+        documentId: z.string().describe("ID của document — nếu user đưa nguyên URL (VD https://docs.google.com/document/d/XXX/edit), CHỈ lấy đúng đoạn XXX giữa /d/ và /edit, KHÔNG lấy kèm phần ?gid=/#gid= hay bất kỳ phần nào khác của URL"),
       },
       annotations: { readOnlyHint: true },
     },
@@ -58,7 +58,7 @@ export function registerGoogleDocsTools(server: McpServer) {
       description:
         "Thêm text vào CUỐI 1 Google Doc, không xoá nội dung cũ. Đây là hành động THAY ĐỔI tài liệu thật — chỉ dùng khi user rõ ràng muốn thêm nội dung, không tự ý gọi khi chỉ đang hỏi thông tin.",
       inputSchema: {
-        documentId: z.string().describe("ID của document"),
+        documentId: z.string().describe("ID của document — nếu user đưa nguyên URL (VD https://docs.google.com/document/d/XXX/edit), CHỈ lấy đúng đoạn XXX giữa /d/ và /edit, KHÔNG lấy kèm phần ?gid=/#gid= hay bất kỳ phần nào khác của URL"),
         text: z.string().describe("Nội dung text cần thêm vào cuối tài liệu"),
       },
       // Giai đoạn 3 (HITL) sẽ chặn thật dựa vào destructiveHint — ở đây chỉ
@@ -124,7 +124,7 @@ export function registerGoogleDocsTools(server: McpServer) {
       description:
         "Tìm và thay thế TẤT CẢ đoạn text khớp trong 1 Google Doc. Đây là hành động GHI ĐÈ nội dung thật — chỉ dùng khi user rõ ràng muốn sửa/thay thế text, không tự ý gọi khi chỉ đang hỏi thông tin.",
       inputSchema: {
-        documentId: z.string().describe("ID của document"),
+        documentId: z.string().describe("ID của document — nếu user đưa nguyên URL (VD https://docs.google.com/document/d/XXX/edit), CHỈ lấy đúng đoạn XXX giữa /d/ và /edit, KHÔNG lấy kèm phần ?gid=/#gid= hay bất kỳ phần nào khác của URL"),
         searchText: z.string().describe("Đoạn text cần tìm"),
         replaceText: z.string().describe("Đoạn text dùng để thay thế"),
         matchCase: z.boolean().optional().describe("Phân biệt hoa/thường, mặc định false"),
