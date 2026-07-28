@@ -63,14 +63,41 @@ export function createStreamableHttpServer(
     const sessions = sessionsByAgent.get(agentKey)!;
 
     const sessionIdHeader = req.headers["mcp-session-id"];
-    const existing = typeof sessionIdHeader === "string" ? sessions.get(sessionIdHeader) : undefined;
+    const hasSessionHeader = typeof sessionIdHeader === "string";
+    const existing = hasSessionHeader ? sessions.get(sessionIdHeader) : undefined;
+
+    // Có header session-id nhưng KHÔNG còn trong Map (VD process vừa restart,
+    // Map trong RAM mất sạch) — client (McpClientService bên orchestration)
+    // tưởng session vẫn sống nên gửi thẳng request thật (VD tools/call), KHÔNG
+    // phải initialize. TRƯỚC ĐÂY code vẫn rơi vào nhánh else bên dưới, tạo
+    // transport HOÀN TOÀN MỚI rồi feed request đó vào — nhưng transport mới
+    // chưa qua handshake initialize nên SDK tự chặn bằng lỗi "Bad Request:
+    // Server not initialized" (400) — đúng nhưng dễ gây hiểu lầm là lỗi code,
+    // không nói rõ nguyên nhân thật là session chết. Trả lỗi "Session not
+    // found" (404, đúng ngữ nghĩa MCP spec) NGAY tại đây, không tạo transport
+    // mù — để phía client nhận diện rõ ràng đây là session chết (không phải
+    // lỗi thực thi tool), tự xoá cache + tạo kết nối initialize lại từ đầu
+    // (xem McpClientService.isStaleSessionError()).
+    if (hasSessionHeader && !existing) {
+      log.warn(
+        { agentKey, sessionId: sessionIdHeader },
+        "Unknown MCP session (server likely restarted) — rejecting so client reconnects",
+      );
+      const body = req.body as { id?: unknown } | undefined;
+      res.status(404).json({
+        jsonrpc: "2.0",
+        error: { code: -32001, message: "Session not found" },
+        id: body && typeof body === "object" && "id" in body ? body.id : null,
+      });
+      return;
+    }
 
     let transport: StreamableHTTPServerTransport;
     if (existing) {
       transport = existing;
     } else {
       const ownerId = req.headers["x-owner-id"];
-      log.info({ agentKey, hasSessionHeader: typeof sessionIdHeader === "string", ownerId }, "Creating new MCP session");
+      log.info({ agentKey, ownerId }, "Creating new MCP session");
 
       const server = new McpServer({ name: `${config.name}:${agentKey}`, version: config.version });
       registerTools(server);
