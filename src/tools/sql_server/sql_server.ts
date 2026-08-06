@@ -38,7 +38,14 @@ const BLOCKED_SYSTEM_SPS = [
   "SP_OAGETPROPERTY",
 ];
 
-export function registerSqlServerTools(server: McpServer) {
+export interface RegisterSqlServerToolsOptions {
+  readOnly?: boolean;
+}
+
+export function registerSqlServerTools(
+  server: McpServer,
+  options: RegisterSqlServerToolsOptions = {},
+) {
   // 1. TOOL: GET SCHEMA (Bảng & Cột)
   server.registerTool(
     "get_database_schema",
@@ -159,6 +166,7 @@ export function registerSqlServerTools(server: McpServer) {
     }))
   );
 
+  if (!options.readOnly) {
   // 5. TOOL: WRITE QUERY (CRUD - INSERT, UPDATE, DELETE)
   server.registerTool(
     "execute_write_query",
@@ -250,6 +258,7 @@ export function registerSqlServerTools(server: McpServer) {
       return await executeMcpQuery(query, 50, connectionConfig);
     }))
   );
+  }
 
   // 8. RESOURCE: GET DATABASE SCHEMA
   server.registerResource(

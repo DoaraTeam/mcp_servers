@@ -14,12 +14,12 @@ vi.mock("@/tools/sql_server/utils/db.js", () => ({
   executeMcpQuery: mockExecuteMcpQuery,
 }));
 
-import { registerSqlServerTools } from "@/tools/sql_server/sql_server.js";
+import { registerSqlServerTools, type RegisterSqlServerToolsOptions } from "@/tools/sql_server/sql_server.js";
 
 type ToolHandler = (args: unknown, extra: unknown) => Promise<{ content: { type: string; text: string }[]; isError?: boolean }>;
 type ToolConfig = { annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean } };
 
-function registerAndCapture() {
+function registerAndCapture(options?: RegisterSqlServerToolsOptions) {
   const tools = new Map<string, ToolHandler>();
   const configs = new Map<string, ToolConfig>();
   const server = {
@@ -33,7 +33,7 @@ function registerAndCapture() {
     registerResource: () => {},
     registerPrompt: () => {},
   } as unknown as McpServer;
-  registerSqlServerTools(server);
+  registerSqlServerTools(server, options);
   return { tools, configs };
 }
 
@@ -338,5 +338,32 @@ describe("risk annotations (Giai đoạn 3 — Risk Gate đọc field này để
     for (const name of ["execute_write_query", "execute_ddl_query", "execute_stored_procedure"]) {
       expect(configs.get(name)?.annotations).toEqual({ readOnlyHint: false, destructiveHint: true });
     }
+  });
+});
+
+describe("registerSqlServerTools({ readOnly: true }) — Edge MCP Server", () => {
+  it("registers only the 4 read-only tools", () => {
+    const { tools } = registerAndCapture({ readOnly: true });
+
+    expect(Array.from(tools.keys()).sort()).toEqual([
+      "execute_read_only_query",
+      "get_database_schema",
+      "get_stored_procedures",
+      "get_triggers",
+    ]);
+  });
+
+  it("does not register execute_write_query, execute_ddl_query, or execute_stored_procedure", () => {
+    const { tools } = registerAndCapture({ readOnly: true });
+
+    for (const name of ["execute_write_query", "execute_ddl_query", "execute_stored_procedure"]) {
+      expect(tools.has(name)).toBe(false);
+    }
+  });
+
+  it("registers all 7 tools when readOnly is omitted, preserving default behavior", () => {
+    const { tools } = registerAndCapture();
+
+    expect(tools.size).toBe(7);
   });
 });

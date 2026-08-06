@@ -24,6 +24,10 @@ export function withAuthContext<TArgs, TResult, TConfig = unknown>(
   handler: (args: TArgs, connectionConfig: TConfig | undefined) => Promise<TResult>
 ): (args: TArgs, extra: ToolCallExtra) => Promise<TResult> {
   return async (args: TArgs, extra: ToolCallExtra) => {
+    if (process.env.MCP_EDGE_MODE === "true") {
+      return handler(args, undefined);
+    }
+
     const ownerId = extra?.authInfo?.extra?.["ownerId"] as string | undefined;
     if (!ownerId) {
       log.warn({ provider }, "Tool call missing ownerId in AuthInfo.extra");

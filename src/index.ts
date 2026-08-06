@@ -2,6 +2,7 @@ import "dotenv/config";
 import { createMcpServer as createHttpMcpServer } from "@/core/http_standard/index.js";
 import { createStdioMcpServer } from "@/core/stdio_standard/index.js";
 import { createStreamableHttpServer, type AgentMap } from "@/core/streamable_http_standard/index.js";
+import { createRelayOutboundServer } from "@/core/relay_outbound/index.js";
 import { registerSqlServerTools } from "@/tools/sql_server/sql_server.js";
 import { registerGithubTools } from "@/tools/github/github.js";
 import { registerGoogleSheetsTools } from "@/tools/google_sheets/google_sheets.js";
@@ -34,34 +35,51 @@ const agents: AgentMap = {
 };
 
 async function bootstrap() {
-  log.info({ agents: Object.keys(agents) }, "Starting MCP Agent Server...");
+  const transportMode = process.env.MCP_TRANSPORT ?? "streamable_http";
+  log.info({ transportMode, agents: Object.keys(agents) }, "Starting MCP Agent Server...");
 
-  // --- BẠN CÓ THỂ ĐỔI TRANSPORT BẰNG CÁCH UNCOMMENT 1 TRONG 3 KHỐI DƯỚI ĐÂY ---
-
-  // 1. Chuẩn HTTP REST (dùng Postman) — single-session, single-domain, đăng
-  // ký tool 1 lần. Đổi `registerSqlServerTools` thành `registerGithubTools`
-  // nếu muốn test riêng domain kia.
-  // const mcp = createHttpMcpServer({ name: "mcp_agent", version: "1.0.0", port: 3008 });
-  // registerSqlServerTools(mcp.server);
-  // await mcp.start();
-
-  // 2. Chuẩn Stdio (mcp-inspector, Cursor, Windsurf) — single-session, single-domain
-  // const mcp = createStdioMcpServer({ name: "mcp_agent", version: "1.0.0" });
-  // registerSqlServerTools(mcp.server);
-  // await mcp.start();
-
-  // 3. Streamable HTTP (Slack-BE dùng cái này) — nhiều session đồng thời
-  // (nhiều owner khác nhau) CHO CẢ NHIỀU DOMAIN, mount theo path
-  // (/mcp/sql_server, /mcp/github) trong CÙNG 1 process/port.
-  const mcp = createStreamableHttpServer(
-    {
-      name: "mcp_agent",
-      version: "1.0.0",
-      port: Number(process.env.PORT) || 3008,
-    },
-    agents,
-  );
-  await mcp.start();
+  switch (transportMode) {
+    case "relay_outbound": {
+      const url = process.env.EDGE_GATEWAY_URL;
+      const workspaceId = process.env.EDGE_WORKSPACE_ID;
+      const token = process.env.EDGE_RELAY_TOKEN;
+      if (!url || !workspaceId || !token) {
+        throw new Error("MCP_TRANSPORT=relay_outbound requires EDGE_GATEWAY_URL, EDGE_WORKSPACE_ID, and EDGE_RELAY_TOKEN");
+      }
+      const readOnly = process.env.SQL_SERVER_TOOL_MODE !== "full";
+      const mcp = createRelayOutboundServer(
+        { name: "mcp_agent", version: "1.0.0", url, workspaceId, token },
+        (server) => registerSqlServerTools(server, { readOnly }),
+      );
+      await mcp.start();
+      break;
+    }
+    case "http": {
+      const mcp = createHttpMcpServer({ name: "mcp_agent", version: "1.0.0", port: Number(process.env.PORT) || 3008 });
+      registerSqlServerTools(mcp.server);
+      await mcp.start();
+      break;
+    }
+    case "stdio": {
+      const mcp = createStdioMcpServer({ name: "mcp_agent", version: "1.0.0" });
+      registerSqlServerTools(mcp.server);
+      await mcp.start();
+      break;
+    }
+    case "streamable_http": {
+      // Slack-BE dùng chế độ này — nhiều session đồng thời (nhiều owner khác
+      // nhau) cho cả nhiều domain, mount theo path (/mcp/sql_server, /mcp/github)
+      // trong cùng 1 process/port.
+      const mcp = createStreamableHttpServer(
+        { name: "mcp_agent", version: "1.0.0", port: Number(process.env.PORT) || 3008 },
+        agents,
+      );
+      await mcp.start();
+      break;
+    }
+    default:
+      throw new Error(`Unknown MCP_TRANSPORT "${transportMode}"`);
+  }
 }
 
 bootstrap().catch((err) => {

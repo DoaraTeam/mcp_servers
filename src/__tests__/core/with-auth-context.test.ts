@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 const mockGetAuthContextByProvider = vi.hoisted(() => vi.fn());
 
@@ -44,5 +44,34 @@ describe("withAuthContext", () => {
     await wrapped({}, { authInfo: { extra: { ownerId: "user-2" } } });
 
     expect(handler).toHaveBeenCalledWith({}, undefined);
+  });
+
+  describe("MCP_EDGE_MODE", () => {
+    const originalEdgeMode = process.env.MCP_EDGE_MODE;
+    afterEach(() => {
+      process.env.MCP_EDGE_MODE = originalEdgeMode;
+    });
+
+    it("bypasses mcp_auth entirely and calls the handler with connectionConfig undefined, even without an ownerId", async () => {
+      process.env.MCP_EDGE_MODE = "true";
+      const handler = vi.fn(async (args: { query: string }, config: unknown) => ({ args, config }));
+
+      const wrapped = withAuthContext("sql_server", handler);
+      const result = await wrapped({ query: "SELECT 1" }, {});
+
+      expect(handler).toHaveBeenCalledWith({ query: "SELECT 1" }, undefined);
+      expect(result).toEqual({ args: { query: "SELECT 1" }, config: undefined });
+      expect(mockGetAuthContextByProvider).not.toHaveBeenCalled();
+    });
+
+    it("still requires ownerId when MCP_EDGE_MODE is not exactly the string \"true\"", async () => {
+      process.env.MCP_EDGE_MODE = "false";
+      const handler = vi.fn();
+
+      const wrapped = withAuthContext("sql_server", handler);
+
+      await expect(wrapped({}, {})).rejects.toThrow(AuthenticationError);
+      expect(handler).not.toHaveBeenCalled();
+    });
   });
 });
