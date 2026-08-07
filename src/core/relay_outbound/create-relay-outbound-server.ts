@@ -17,6 +17,8 @@ export function createRelayOutboundServer(
   config: RelayOutboundConfig,
   registerTools: (server: McpServer) => void,
 ): { start: () => Promise<void> } {
+  let currentTransport: RelayOutboundTransport | undefined;
+
   async function start(): Promise<void> {
     const socket = io(config.url, {
       auth: { workspaceId: config.workspaceId, token: config.token },
@@ -26,11 +28,15 @@ export function createRelayOutboundServer(
     });
 
     socket.on("connect", () => {
-      const server = new McpServer({ name: config.name, version: config.version });
-      registerTools(server);
-      void server.connect(new RelayOutboundTransport(socket)).then(() => {
+      void (async () => {
+        await currentTransport?.close();
+        const server = new McpServer({ name: config.name, version: config.version });
+        registerTools(server);
+        const transport = new RelayOutboundTransport(socket);
+        currentTransport = transport;
+        await server.connect(transport);
         log.info({ workspaceId: config.workspaceId, socketId: socket.id }, "Edge relay connected");
-      });
+      })();
     });
 
     socket.on("disconnect", (reason) => {
