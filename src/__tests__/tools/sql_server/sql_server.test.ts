@@ -44,26 +44,43 @@ beforeEach(() => {
   mockGetAuthContextByProvider.mockResolvedValue({ host: "db.internal" });
 });
 
-describe("get_database_schema", () => {
-  it("groups columns by table name from the raw query result", async () => {
+describe("get_tables / get_table_schema", () => {
+  it("get_tables returns list of tables", async () => {
     const query = vi.fn().mockResolvedValue({
       recordset: [
-        { TableName: "Users", ColumnName: "Id", DataType: "int" },
-        { TableName: "Users", ColumnName: "Email", DataType: "nvarchar" },
-        { TableName: "Orders", ColumnName: "Id", DataType: "int" },
+        { TableName: "Users" },
+        { TableName: "Orders" },
       ],
     });
     mockGetDbPool.mockResolvedValue({ request: () => ({ query }) });
 
     const { tools } = registerAndCapture();
-    const result = await tools.get("get_database_schema")!({}, EXTRA);
+    const result = await tools.get("get_tables")!({}, EXTRA);
+
+    const tables = JSON.parse(result.content[0].text);
+    expect(tables).toEqual(["Users", "Orders"]);
+    expect(mockGetDbPool).toHaveBeenCalledWith({ host: "db.internal" });
+  });
+
+  it("get_table_schema returns columns of a table", async () => {
+    const input = vi.fn();
+    const query = vi.fn().mockResolvedValue({
+      recordset: [
+        { ColumnName: "Id", DataType: "int" },
+        { ColumnName: "Email", DataType: "nvarchar" },
+      ],
+    });
+    mockGetDbPool.mockResolvedValue({ request: () => ({ input, query }) });
+
+    const { tools } = registerAndCapture();
+    const result = await tools.get("get_table_schema")!({ tableName: "Users" }, EXTRA);
 
     const schema = JSON.parse(result.content[0].text);
-    expect(schema).toEqual({
-      Users: [{ column: "Id", type: "int" }, { column: "Email", type: "nvarchar" }],
-      Orders: [{ column: "Id", type: "int" }],
-    });
-    expect(mockGetDbPool).toHaveBeenCalledWith({ host: "db.internal" });
+    expect(schema).toEqual([
+      { ColumnName: "Id", DataType: "int" },
+      { ColumnName: "Email", DataType: "nvarchar" },
+    ]);
+    expect(input).toHaveBeenCalledWith("tableName", "Users");
   });
 });
 
@@ -327,7 +344,7 @@ describe("risk annotations (Giai đoạn 3 — Risk Gate đọc field này để
   it("marks read-only tools with readOnlyHint: true", () => {
     const { configs } = registerAndCapture();
 
-    for (const name of ["get_database_schema", "get_stored_procedures", "get_triggers", "execute_read_only_query"]) {
+    for (const name of ["get_tables", "get_table_schema", "get_stored_procedures", "get_triggers", "execute_read_only_query"]) {
       expect(configs.get(name)?.annotations).toEqual({ readOnlyHint: true });
     }
   });
@@ -347,8 +364,9 @@ describe("registerSqlServerTools({ readOnly: true }) — Edge MCP Server", () =>
 
     expect(Array.from(tools.keys()).sort()).toEqual([
       "execute_read_only_query",
-      "get_database_schema",
       "get_stored_procedures",
+      "get_table_schema",
+      "get_tables",
       "get_triggers",
     ]);
   });
@@ -364,6 +382,6 @@ describe("registerSqlServerTools({ readOnly: true }) — Edge MCP Server", () =>
   it("registers all 7 tools when readOnly is omitted, preserving default behavior", () => {
     const { tools } = registerAndCapture();
 
-    expect(tools.size).toBe(7);
+    expect(tools.size).toBe(8);
   });
 });

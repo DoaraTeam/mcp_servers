@@ -1,4 +1,5 @@
 import { z } from "zod";
+import fs from "fs";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { getDbPool, executeMcpQuery, type ConnectionConfigInput } from "@/tools/sql_server/utils/db.js";
 import { withErrorHandling, ToolExecutionError } from "@/core/errors.js";
@@ -46,35 +47,62 @@ export function registerSqlServerTools(
   server: McpServer,
   options: RegisterSqlServerToolsOptions = {},
 ) {
-  // 1. TOOL: GET SCHEMA (Bảng & Cột)
+  // 1. TOOL: GET TABLES (Danh sách bảng)
   server.registerTool(
-    "get_database_schema",
+    "get_tables",
     {
-      description: "Use this whenever the user asks what tables exist, what columns a table has, or anything about the database structure/schema. Returns every table name with its columns and data types. Call this FIRST before writing any query, and before using get_stored_procedures or get_triggers unless the user specifically asked about those.",
+      description: "Lists all tables in the database. Use this FIRST to see what tables exist, then use get_table_schema to see the columns of a specific table.",
       inputSchema: {},
       annotations: { readOnlyHint: true },
     },
-    withErrorHandling("get_database_schema", withAuthContext(PROVIDER, async (_args: unknown, connectionConfig: ConnectionConfigInput | undefined) => {
+    withErrorHandling("get_tables", withAuthContext(PROVIDER, async (_args: unknown, connectionConfig: ConnectionConfigInput | undefined) => {
       const pool = await getDbPool(connectionConfig);
       const result = await pool.request().query(`
+        SELECT name AS TableName 
+        FROM sys.tables 
+        ORDER BY name;
+      `);
+
+      return {
+        content: [{ type: "text" as const, text: JSON.stringify(result.recordset.map(r => r.TableName), null, 2) }],
+      };
+    }))
+  );
+
+  // 1.1. TOOL: GET TABLE SCHEMA (Cột của 1 bảng)
+  server.registerTool(
+    "get_table_schema",
+    {
+      description: "Gets the columns and data types for a specific table. Use this AFTER finding the table name using get_tables or the data dictionary.",
+      inputSchema: {
+        tableName: z.string().describe("The exact name of the table"),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    withErrorHandling("get_table_schema", withAuthContext(PROVIDER, async ({ tableName }: { tableName: string }, connectionConfig: ConnectionConfigInput | undefined) => {
+      const pool = await getDbPool(connectionConfig);
+      const request = pool.request();
+      request.input("tableName", tableName);
+      
+      const result = await request.query(`
         SELECT
-            t.name AS TableName,
             c.name AS ColumnName,
             ty.name AS DataType
         FROM sys.tables t
         INNER JOIN sys.columns c ON t.object_id = c.object_id
         INNER JOIN sys.types ty ON c.user_type_id = ty.user_type_id
-        ORDER BY t.name, c.column_id;
+        WHERE t.name = @tableName
+        ORDER BY c.column_id;
       `);
 
-      const schema: Record<string, any[]> = {};
-      result.recordset.forEach((row) => {
-        if (!schema[row.TableName]) schema[row.TableName] = [];
-        schema[row.TableName].push({ column: row.ColumnName, type: row.DataType });
-      });
+      if (result.recordset.length === 0) {
+        return {
+          content: [{ type: "text" as const, text: `Table '${tableName}' not found or has no columns.` }],
+        };
+      }
 
       return {
-        content: [{ type: "text" as const, text: JSON.stringify(schema, null, 2) }],
+        content: [{ type: "text" as const, text: JSON.stringify(result.recordset, null, 2) }],
       };
     }))
   );
@@ -141,7 +169,7 @@ export function registerSqlServerTools(
   server.registerTool(
     "execute_read_only_query",
     {
-      description: "Execute a READ-ONLY SQL query (SELECT) to fetch data.",
+      description: "Execute a READ-ONLY SQL query (SELECT) to fetch data. IMPORTANT: This database is Microsoft SQL Server — use T-SQL syntax. Use TOP N (not LIMIT), GETDATE() (not NOW()), square brackets for reserved words, and ISNULL() (not IFNULL/COALESCE). Always call get_database_schema FIRST to get the real table and column names — do NOT guess.",
       inputSchema: {
         query: z.string().describe("The SQL SELECT query to execute"),
       },
@@ -260,37 +288,45 @@ export function registerSqlServerTools(
   );
   }
 
-  // 8. RESOURCE: GET DATABASE SCHEMA
+  // 10. RESOURCE: DATA DICTIONARY
   server.registerResource(
-    "database-schema",
-    "resource://sql_server/schema",
-    { description: "Database schema containing all tables and columns", mimeType: "application/json" },
-    withAuthContext(PROVIDER, async (_uri: URL, connectionConfig: ConnectionConfigInput | undefined) => {
-      const pool = await getDbPool(connectionConfig);
-      const result = await pool.request().query(`
-        SELECT
-            t.name AS TableName,
-            c.name AS ColumnName,
-            ty.name AS DataType
-        FROM sys.tables t
-        INNER JOIN sys.columns c ON t.object_id = c.object_id
-        INNER JOIN sys.types ty ON c.user_type_id = ty.user_type_id
-        ORDER BY t.name, c.column_id;
-      `);
-
-      const schema: Record<string, any[]> = {};
-      result.recordset.forEach((row) => {
-        if (!schema[row.TableName]) schema[row.TableName] = [];
-        schema[row.TableName].push({ column: row.ColumnName, type: row.DataType });
-      });
-
-      return {
-        contents: [{ uri: "resource://sql_server/schema", mimeType: "application/json", text: JSON.stringify(schema, null, 2) }]
-      };
+    "data-dictionary",
+    "resource://sql_server/data-dictionary",
+    { description: "Data dictionary mapping business concepts to cryptic database table names (ERP dictionary)", mimeType: "text/markdown" },
+    withAuthContext(PROVIDER, async (_uri: URL, _connectionConfig: ConnectionConfigInput | undefined) => {
+      const dictionaryPath = process.env.DATA_DICTIONARY_PATH;
+      if (!dictionaryPath) {
+        return {
+          contents: [{
+            uri: _uri.href,
+            text: "No data dictionary configured. (Set DATA_DICTIONARY_PATH environment variable to a markdown file to enable this)",
+            mimeType: "text/markdown",
+          }]
+        };
+      }
+      
+      try {
+        const content = fs.readFileSync(dictionaryPath, "utf-8");
+        return {
+          contents: [{
+            uri: _uri.href,
+            text: content,
+            mimeType: "text/markdown",
+          }]
+        };
+      } catch (err: any) {
+        return {
+          contents: [{
+            uri: _uri.href,
+            text: `Failed to load data dictionary from ${dictionaryPath}: ${err.message}`,
+            mimeType: "text/markdown",
+          }]
+        };
+      }
     })
   );
 
-  // 9. PROMPT: ANALYZE SCHEMA
+  // 11. PROMPT: ANALYZE SCHEMA
   server.registerPrompt(
     "analyze_schema",
     {

@@ -40,6 +40,11 @@ async function bootstrap() {
 
   switch (transportMode) {
     case "relay_outbound": {
+      // LUÔN LUÔN bật HTTP Server ở port 3018 cho tất cả các agent để slack-be gọi trực tiếp
+      const port = Number(process.env.MCP_SERVER_PORT_INTERNAL) || 3018;
+      const mcp = createStreamableHttpServer({ name: "mcp_agent", version: "1.0.0", port }, agents);
+      await mcp.start();
+
       const url = process.env.EDGE_GATEWAY_URL;
       const workspaceId = process.env.EDGE_WORKSPACE_ID;
       const token = process.env.EDGE_RELAY_TOKEN;
@@ -47,11 +52,11 @@ async function bootstrap() {
         throw new Error("MCP_TRANSPORT=relay_outbound requires EDGE_GATEWAY_URL, EDGE_WORKSPACE_ID, and EDGE_RELAY_TOKEN");
       }
       const readOnly = process.env.SQL_SERVER_TOOL_MODE !== "full";
-      const mcp = createRelayOutboundServer(
+      const relay = createRelayOutboundServer(
         { name: "mcp_agent", version: "1.0.0", url, workspaceId, token },
         (server) => registerSqlServerTools(server, { readOnly }),
       );
-      await mcp.start();
+      await relay.start();
       break;
     }
     case "http": {
