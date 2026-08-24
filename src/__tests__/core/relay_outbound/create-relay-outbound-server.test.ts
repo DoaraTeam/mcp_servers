@@ -24,14 +24,14 @@ describe("createRelayOutboundServer", () => {
     mockIo.mockReturnValue(fakeSocket);
 
     const { start } = createRelayOutboundServer(
-      { name: "mcp_agent", version: "1.0.0", url: "wss://gateway", workspaceId: "ws-1", token: "secret" },
+      { name: "mcp_agent", version: "1.0.0", url: "wss://gateway", workspaceId: "ws-1", clientSecret: "secret", deviceId: "dev-1" },
       vi.fn(),
     );
     await start();
 
     expect(mockIo).toHaveBeenCalledWith(
       "wss://gateway",
-      expect.objectContaining({ auth: { workspaceId: "ws-1", token: "secret" } }),
+      expect.objectContaining({ auth: { workspaceId: "ws-1", clientSecret: "secret" } }),
     );
   });
 
@@ -41,7 +41,7 @@ describe("createRelayOutboundServer", () => {
     const registerTools = vi.fn();
 
     const { start } = createRelayOutboundServer(
-      { name: "mcp_agent", version: "1.0.0", url: "wss://gateway", workspaceId: "ws-1", token: "secret" },
+      { name: "mcp_agent", version: "1.0.0", url: "wss://gateway", workspaceId: "ws-1", clientSecret: "secret", deviceId: "dev-1" },
       registerTools,
     );
     await start();
@@ -58,7 +58,7 @@ describe("createRelayOutboundServer", () => {
     const registerTools = vi.fn();
 
     const { start } = createRelayOutboundServer(
-      { name: "mcp_agent", version: "1.0.0", url: "wss://gateway", workspaceId: "ws-1", token: "secret" },
+      { name: "mcp_agent", version: "1.0.0", url: "wss://gateway", workspaceId: "ws-1", clientSecret: "secret", deviceId: "dev-1" },
       registerTools,
     );
     await start();
@@ -77,7 +77,7 @@ describe("createRelayOutboundServer", () => {
     mockIo.mockReturnValue(fakeSocket);
 
     const { start } = createRelayOutboundServer(
-      { name: "mcp_agent", version: "1.0.0", url: "wss://gateway", workspaceId: "ws-1", token: "secret" },
+      { name: "mcp_agent", version: "1.0.0", url: "wss://gateway", workspaceId: "ws-1", clientSecret: "secret", deviceId: "dev-1" },
       vi.fn(),
     );
     await start();
@@ -108,7 +108,7 @@ describe("createRelayOutboundServer", () => {
     });
 
     const { start } = createRelayOutboundServer(
-      { name: "mcp_agent", version: "1.0.0", url: "wss://gateway", workspaceId: "ws-1", token: "secret" },
+      { name: "mcp_agent", version: "1.0.0", url: "wss://gateway", workspaceId: "ws-1", clientSecret: "secret", deviceId: "dev-1" },
       registerTools,
     );
     await start();

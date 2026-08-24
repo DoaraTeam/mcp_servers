@@ -9,8 +9,10 @@ export interface RelayOutboundConfig {
   name: string;
   version: string;
   url: string;
+  wsUrl: string;
   workspaceId: string;
-  token: string;
+  clientSecret: string;
+  deviceId: string;
 }
 
 export function createRelayOutboundServer(
@@ -18,10 +20,37 @@ export function createRelayOutboundServer(
   registerTools: (server: McpServer) => void,
 ): { start: () => Promise<void> } {
   let currentTransport: RelayOutboundTransport | undefined;
+  let jwtToken = "";
+
+  async function fetchJwt(): Promise<string> {
+    const authUrl = `${config.url}/edge-relay/auth/token`;
+    const res = await fetch(authUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ workspaceId: config.workspaceId, clientSecret: config.clientSecret }),
+    });
+    if (!res.ok) {
+      throw new Error(`Login failed: ${res.status}`);
+    }
+    const data = await res.json();
+    return data.accessToken;
+  }
 
   async function start(): Promise<void> {
-    const socket = io(config.url, {
-      auth: { workspaceId: config.workspaceId, token: config.token },
+    jwtToken = await fetchJwt();
+
+    setInterval(async () => {
+      try {
+        jwtToken = await fetchJwt();
+        log.info("JWT refreshed");
+      } catch (error) {
+        log.error({ err: error }, "JWT refresh failed");
+      }
+    }, 50 * 60 * 1000);
+
+    const socketUrl = config.wsUrl;
+    const socket = io(socketUrl, {
+      auth: (cb) => cb({ workspaceId: config.workspaceId, token: jwtToken, deviceId: config.deviceId }),
       reconnectionDelay: 1000,
       reconnectionDelayMax: 30000,
       randomizationFactor: 0.5,
