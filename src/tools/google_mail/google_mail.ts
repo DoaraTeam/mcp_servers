@@ -36,6 +36,31 @@ function getHeader(headers: GmailHeader[] | undefined, name: string): string {
   return headers?.find((h) => h.name.toLowerCase() === name.toLowerCase())?.value ?? "";
 }
 
+/**
+ * Non-ASCII MIME headers must use RFC 2047 encoded-words. Keep each encoded-word
+ * below the RFC limit of 75 characters by limiting its UTF-8 payload to 45 bytes.
+ */
+function encodeMimeHeader(value: string): string {
+  if (/^[\x20-\x7e]*$/.test(value)) return value;
+
+  const chunks: string[] = [];
+  let chunk = "";
+
+  for (const character of value) {
+    if (chunk && Buffer.byteLength(chunk + character, "utf8") > 45) {
+      chunks.push(chunk);
+      chunk = character;
+    } else {
+      chunk += character;
+    }
+  }
+  if (chunk) chunks.push(chunk);
+
+  return chunks
+    .map((part) => `=?UTF-8?B?${Buffer.from(part, "utf8").toString("base64")}?=`)
+    .join("\r\n ");
+}
+
 // Gmail trả nội dung dạng cây parts đa cấp (multipart/alternative, multipart/mixed...) —
 // đi tìm text/plain trước, chỉ dùng text/html khi không có bản plain nào.
 function extractBody(part: GmailPart | undefined, preferredMimeType: string): string {
@@ -155,7 +180,8 @@ export function registerGoogleMailTools(server: McpServer) {
           const raw = [
             `To: ${to}`,
             ...(cc ? [`Cc: ${cc}`] : []),
-            `Subject: ${subject}`,
+            `Subject: ${encodeMimeHeader(subject)}`,
+            "MIME-Version: 1.0",
             "Content-Type: text/plain; charset=UTF-8",
             "",
             body,

@@ -28,14 +28,8 @@ function buildConfig(override?: ConnectionConfigInput) {
   };
 }
 
-// Cache pool theo từng config khác nhau (mỗi owner/user có thể truyền
-// connectionConfig riêng qua tool argument — không dùng chung 1 pool nữa).
 const pools = new Map<string, Promise<sql.ConnectionPool>>();
 
-// Giai đoạn 4, Step 4 — mỗi credential riêng tạo 1 pool riêng, KHÔNG BAO GIỜ
-// tự dọn trước đây -> rò rỉ connection/memory vô hạn theo số user theo thời
-// gian. Idle timeout đơn giản hơn LRU (đủ dùng cho quy mô hiện tại) — đồng hồ
-// reset mỗi lần pool được DÙNG (getDbPool), hết hạn thì tự đóng + xoá khỏi cache.
 const IDLE_TIMEOUT_MS = Number(
   process.env.DB_POOL_IDLE_TIMEOUT_MS ?? 30 * 60 * 1000, // 30 phút
 );

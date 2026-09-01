@@ -139,8 +139,27 @@ describe("send_email", () => {
     expect(init.method).toBe("POST");
 
     const { raw } = JSON.parse(init.body);
-    expect(Buffer.from(raw.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf-8")).toContain("To: a@x.com");
+    const decoded = Buffer.from(raw.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf-8");
+    expect(decoded).toContain("To: a@x.com");
+    expect(decoded).toContain("Subject: Hi");
+    expect(decoded).toContain("MIME-Version: 1.0");
     expect(result.content[0].text).toBe("Đã gửi email tới a@x.com (id: sent-1)");
+  });
+
+  it("RFC 2047-encodes a UTF-8 subject instead of writing raw non-ASCII bytes into the header", async () => {
+    mockGmailFetch.mockResolvedValue({ id: "sent-utf8" });
+
+    const subject = "Thông báo sự kiện";
+    const { tools } = registerAndCapture();
+    await tools.get("send_email")!({ to: "a@x.com", subject, body: "Nội dung tiếng Việt" }, EXTRA);
+
+    const { raw } = JSON.parse(mockGmailFetch.mock.calls[0][2].body);
+    const decoded = Buffer.from(raw.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf-8");
+    const encodedSubject = Buffer.from(subject, "utf8").toString("base64");
+
+    expect(decoded).toContain(`Subject: =?UTF-8?B?${encodedSubject}?=`);
+    expect(decoded).not.toContain(`Subject: ${subject}`);
+    expect(decoded).toContain("\r\n\r\nNội dung tiếng Việt");
   });
 
   it("includes a Cc header when cc is provided", async () => {

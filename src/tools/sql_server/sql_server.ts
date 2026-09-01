@@ -83,7 +83,7 @@ export function registerSqlServerTools(
       const pool = await getDbPool(connectionConfig);
       const request = pool.request();
       request.input("tableName", tableName);
-      
+
       const result = await request.query(`
         SELECT
             c.name AS ColumnName,
@@ -195,97 +195,97 @@ export function registerSqlServerTools(
   );
 
   if (!options.readOnly) {
-  // 5. TOOL: WRITE QUERY (CRUD - INSERT, UPDATE, DELETE)
-  server.registerTool(
-    "execute_write_query",
-    {
-      description: "Execute a WRITE SQL query (INSERT, UPDATE, DELETE) on an EXISTING table. DDL, DCL, and EXEC commands are BLOCKED — if the target table doesn't exist yet or its structure needs changing, use execute_ddl_query FIRST.",
-      inputSchema: {
-        query: z.string().describe("The SQL INSERT, UPDATE, or DELETE query to execute"),
+    // 5. TOOL: WRITE QUERY (CRUD - INSERT, UPDATE, DELETE)
+    server.registerTool(
+      "execute_write_query",
+      {
+        description: "Execute a WRITE SQL query (INSERT, UPDATE, DELETE) on an EXISTING table. For INSERT requests of up to 20 rows, MUST send exactly ONE tool call containing one multi-row statement: INSERT ... VALUES (...), (...). Never send one tool call per row. DDL, DCL, and EXEC commands are BLOCKED — if the target table doesn't exist yet or its structure needs changing, use execute_ddl_query FIRST.",
+        inputSchema: {
+          query: z.string().describe("One SQL INSERT, UPDATE, or DELETE statement. For up to 20 inserted rows, combine every row into this single query using INSERT ... VALUES (...), (...)."),
+        },
+        // Giai đoạn 3 (HITL) sẽ chặn thật dựa vào destructiveHint — ở đây chỉ
+        // mới đánh dấu, CHƯA có gate nào enforce.
+        annotations: { readOnlyHint: false, destructiveHint: true },
       },
-      // Giai đoạn 3 (HITL) sẽ chặn thật dựa vào destructiveHint — ở đây chỉ
-      // mới đánh dấu, CHƯA có gate nào enforce.
-      annotations: { readOnlyHint: false, destructiveHint: true },
-    },
-    withErrorHandling("execute_write_query", withAuthContext(PROVIDER, async ({ query }: { query: string }, connectionConfig: ConnectionConfigInput | undefined) => {
-      const upper = query.trim().toUpperCase();
+      withErrorHandling("execute_write_query", withAuthContext(PROVIDER, async ({ query }: { query: string }, connectionConfig: ConnectionConfigInput | undefined) => {
+        const upper = query.trim().toUpperCase();
 
-      if (hasMultipleStatements(upper)) {
-        throw new ToolExecutionError("execute_write_query", "Multiple SQL statements are not permitted.");
-      }
+        if (hasMultipleStatements(upper)) {
+          throw new ToolExecutionError("execute_write_query", "Multiple SQL statements are not permitted.");
+        }
 
-      if (hasKeyword(upper, "DROP", "TRUNCATE", "ALTER", "CREATE", "EXEC", "EXECUTE", "GRANT", "REVOKE", "DENY")) {
-        throw new ToolExecutionError("execute_write_query", "DDL, DCL, and EXEC queries are not permitted — use execute_ddl_query for CREATE TABLE/ALTER TABLE.");
-      }
+        if (hasKeyword(upper, "DROP", "TRUNCATE", "ALTER", "CREATE", "EXEC", "EXECUTE", "GRANT", "REVOKE", "DENY")) {
+          throw new ToolExecutionError("execute_write_query", "DDL, DCL, and EXEC queries are not permitted — use execute_ddl_query for CREATE TABLE/ALTER TABLE.");
+        }
 
-      return await executeMcpQuery(query, 50, connectionConfig);
-    }))
-  );
+        return await executeMcpQuery(query, 50, connectionConfig);
+      }))
+    );
 
-  // 6. TOOL: DDL QUERY (CREATE TABLE / ALTER TABLE — table structure only)
-  server.registerTool(
-    "execute_ddl_query",
-    {
-      description: "Create a new table (CREATE TABLE) or change an existing table's structure (ALTER TABLE — add/drop/modify columns). Use this BEFORE execute_write_query when the target table doesn't exist yet. DROP TABLE, DROP DATABASE, TRUNCATE, EXEC, and DCL commands are BLOCKED — this tool only creates/modifies table structure, it never deletes a whole table or its data wholesale.",
-      inputSchema: {
-        query: z.string().describe("The SQL CREATE TABLE or ALTER TABLE statement to execute"),
+    // 6. TOOL: DDL QUERY (CREATE TABLE / ALTER TABLE — table structure only)
+    server.registerTool(
+      "execute_ddl_query",
+      {
+        description: "Create a new table (CREATE TABLE) or change an existing table's structure (ALTER TABLE — add/drop/modify columns). Use this BEFORE execute_write_query when the target table doesn't exist yet. DROP TABLE, DROP DATABASE, TRUNCATE, EXEC, and DCL commands are BLOCKED — this tool only creates/modifies table structure, it never deletes a whole table or its data wholesale.",
+        inputSchema: {
+          query: z.string().describe("The SQL CREATE TABLE or ALTER TABLE statement to execute"),
+        },
+        // Vẫn qua Risk Gate (Giai đoạn 3, HITL) như mọi thao tác ghi khác — đổi
+        // cấu trúc bảng cũng là hành động cần user xác nhận trước.
+        annotations: { readOnlyHint: false, destructiveHint: true },
       },
-      // Vẫn qua Risk Gate (Giai đoạn 3, HITL) như mọi thao tác ghi khác — đổi
-      // cấu trúc bảng cũng là hành động cần user xác nhận trước.
-      annotations: { readOnlyHint: false, destructiveHint: true },
-    },
-    withErrorHandling("execute_ddl_query", withAuthContext(PROVIDER, async ({ query }: { query: string }, connectionConfig: ConnectionConfigInput | undefined) => {
-      const upper = query.trim().toUpperCase();
+      withErrorHandling("execute_ddl_query", withAuthContext(PROVIDER, async ({ query }: { query: string }, connectionConfig: ConnectionConfigInput | undefined) => {
+        const upper = query.trim().toUpperCase();
 
-      if (hasMultipleStatements(upper)) {
-        throw new ToolExecutionError("execute_ddl_query", "Multiple SQL statements are not permitted.");
-      }
+        if (hasMultipleStatements(upper)) {
+          throw new ToolExecutionError("execute_ddl_query", "Multiple SQL statements are not permitted.");
+        }
 
-      if (!/^CREATE\s+TABLE\b/.test(upper) && !/^ALTER\s+TABLE\b/.test(upper)) {
-        throw new ToolExecutionError("execute_ddl_query", "Only CREATE TABLE and ALTER TABLE statements are permitted.");
-      }
+        if (!/^CREATE\s+TABLE\b/.test(upper) && !/^ALTER\s+TABLE\b/.test(upper)) {
+          throw new ToolExecutionError("execute_ddl_query", "Only CREATE TABLE and ALTER TABLE statements are permitted.");
+        }
 
-      // Cho phép "ALTER TABLE ... DROP COLUMN/CONSTRAINT/DEFAULT" (vẫn là sửa
-      // cấu trúc 1 bảng) nhưng chặn DROP TABLE/DROP DATABASE (xoá nguyên object,
-      // vượt quá phạm vi "sửa cấu trúc" mà tool này cho phép).
-      if (/\bDROP\s+(TABLE|DATABASE)\b/.test(upper)) {
-        throw new ToolExecutionError("execute_ddl_query", "DROP TABLE and DROP DATABASE are not permitted — use ALTER TABLE ... DROP COLUMN for structural changes only.");
-      }
+        // Cho phép "ALTER TABLE ... DROP COLUMN/CONSTRAINT/DEFAULT" (vẫn là sửa
+        // cấu trúc 1 bảng) nhưng chặn DROP TABLE/DROP DATABASE (xoá nguyên object,
+        // vượt quá phạm vi "sửa cấu trúc" mà tool này cho phép).
+        if (/\bDROP\s+(TABLE|DATABASE)\b/.test(upper)) {
+          throw new ToolExecutionError("execute_ddl_query", "DROP TABLE and DROP DATABASE are not permitted — use ALTER TABLE ... DROP COLUMN for structural changes only.");
+        }
 
-      if (hasKeyword(upper, "TRUNCATE", "EXEC", "EXECUTE", "GRANT", "REVOKE", "DENY")) {
-        throw new ToolExecutionError("execute_ddl_query", "TRUNCATE, EXEC, and DCL statements are not permitted.");
-      }
+        if (hasKeyword(upper, "TRUNCATE", "EXEC", "EXECUTE", "GRANT", "REVOKE", "DENY")) {
+          throw new ToolExecutionError("execute_ddl_query", "TRUNCATE, EXEC, and DCL statements are not permitted.");
+        }
 
-      return await executeMcpQuery(query, 50, connectionConfig);
-    }))
-  );
+        return await executeMcpQuery(query, 50, connectionConfig);
+      }))
+    );
 
-  // 7. TOOL: EXECUTE STORED PROCEDURE
-  server.registerTool(
-    "execute_stored_procedure",
-    {
-      description: "Execute a stored procedure by name. Use the syntax: EXEC procedure_name @param1='value1', @param2='value2'",
-      inputSchema: {
-        query: z.string().describe("The EXEC query to run the stored procedure"),
+    // 7. TOOL: EXECUTE STORED PROCEDURE
+    server.registerTool(
+      "execute_stored_procedure",
+      {
+        description: "Execute a stored procedure by name. Use the syntax: EXEC procedure_name @param1='value1', @param2='value2'",
+        inputSchema: {
+          query: z.string().describe("The EXEC query to run the stored procedure"),
+        },
+        // Không đoán trước được 1 SP tuỳ ý là đọc hay ghi — coi là destructive
+        // để an toàn (Giai đoạn 3 sẽ luôn chặn qua Risk Gate).
+        annotations: { readOnlyHint: false, destructiveHint: true },
       },
-      // Không đoán trước được 1 SP tuỳ ý là đọc hay ghi — coi là destructive
-      // để an toàn (Giai đoạn 3 sẽ luôn chặn qua Risk Gate).
-      annotations: { readOnlyHint: false, destructiveHint: true },
-    },
-    withErrorHandling("execute_stored_procedure", withAuthContext(PROVIDER, async ({ query }: { query: string }, connectionConfig: ConnectionConfigInput | undefined) => {
-      const upper = query.trim().toUpperCase();
+      withErrorHandling("execute_stored_procedure", withAuthContext(PROVIDER, async ({ query }: { query: string }, connectionConfig: ConnectionConfigInput | undefined) => {
+        const upper = query.trim().toUpperCase();
 
-      if (!upper.startsWith("EXEC ") && !upper.startsWith("EXECUTE ")) {
-        throw new ToolExecutionError("execute_stored_procedure", "Query must start with EXEC or EXECUTE.");
-      }
+        if (!upper.startsWith("EXEC ") && !upper.startsWith("EXECUTE ")) {
+          throw new ToolExecutionError("execute_stored_procedure", "Query must start with EXEC or EXECUTE.");
+        }
 
-      if (BLOCKED_SYSTEM_SPS.some(sp => hasKeyword(upper, sp))) {
-        throw new ToolExecutionError("execute_stored_procedure", "This system stored procedure is not permitted.");
-      }
+        if (BLOCKED_SYSTEM_SPS.some(sp => hasKeyword(upper, sp))) {
+          throw new ToolExecutionError("execute_stored_procedure", "This system stored procedure is not permitted.");
+        }
 
-      return await executeMcpQuery(query, 50, connectionConfig);
-    }))
-  );
+        return await executeMcpQuery(query, 50, connectionConfig);
+      }))
+    );
   }
 
   // 10. RESOURCE: DATA DICTIONARY
@@ -304,7 +304,7 @@ export function registerSqlServerTools(
           }]
         };
       }
-      
+
       try {
         const content = fs.readFileSync(dictionaryPath, "utf-8");
         return {
