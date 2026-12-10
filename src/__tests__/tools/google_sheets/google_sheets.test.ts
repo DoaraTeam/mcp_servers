@@ -3,6 +3,12 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 const mockGetAuthContextByProvider = vi.hoisted(() => vi.fn());
 const mockSheetsFetch = vi.hoisted(() => vi.fn());
+const mockFetchSheetOverviewGrid = vi.hoisted(() => vi.fn());
+const mockInsertRowsBeforeIndex = vi.hoisted(() => vi.fn());
+const mockBatchUpdateRanges = vi.hoisted(() => vi.fn());
+const mockReadRowFormulas = vi.hoisted(() => vi.fn());
+const mockApplyPostWriteRequests = vi.hoisted(() => vi.fn());
+const mockReadTurnJsonFile = vi.hoisted(() => vi.fn());
 
 vi.mock("@/core/mcp-auth-client.js", () => ({
   getAuthContextByProvider: mockGetAuthContextByProvider,
@@ -10,6 +16,15 @@ vi.mock("@/core/mcp-auth-client.js", () => ({
 
 vi.mock("@/tools/google_sheets/utils/google-sheets-client.js", () => ({
   sheetsFetch: mockSheetsFetch,
+  fetchSheetOverviewGrid: mockFetchSheetOverviewGrid,
+  insertRowsBeforeIndex: mockInsertRowsBeforeIndex,
+  batchUpdateRanges: mockBatchUpdateRanges,
+  readRowFormulas: mockReadRowFormulas,
+  applyPostWriteRequests: mockApplyPostWriteRequests,
+}));
+
+vi.mock("@/core/turn-artifacts.js", () => ({
+  readTurnJsonFile: mockReadTurnJsonFile,
 }));
 
 import { registerGoogleSheetsTools } from "@/tools/google_sheets/google_sheets.js";
@@ -38,6 +53,8 @@ const EXTRA = { authInfo: { extra: { ownerId: "user-1" } } };
 beforeEach(() => {
   vi.clearAllMocks();
   mockGetAuthContextByProvider.mockResolvedValue({ access_token: "at-abc" });
+  mockReadRowFormulas.mockResolvedValue([]);
+  mockApplyPostWriteRequests.mockResolvedValue(undefined);
 });
 
 describe("get_spreadsheet_info", () => {
@@ -188,5 +205,217 @@ describe("risk annotations (Giai đoạn 3 — Risk Gate đọc field này để
     for (const name of ["write_sheet_values", "append_sheet_values", "create_spreadsheet"]) {
       expect(configs.get(name)?.annotations).toEqual({ readOnlyHint: false, destructiveHint: true });
     }
+  });
+});
+
+describe("get_sheet_structure & batch_update_values", () => {
+  it("scans sheet overview grid and returns protected formula & writable columns", async () => {
+    const targetSheet = {
+      properties: { sheetId: 7, title: "Ledger", index: 0, gridProperties: { rowCount: 100, columnCount: 4 } },
+      data: [{
+        startRow: 0,
+        rowData: [
+          { values: [{ formattedValue: "Date" }, { formattedValue: "Amount" }, { formattedValue: "VAT" }] },
+          { values: [{ formattedValue: "2026-01-01" }, { userEnteredValue: { numberValue: 100 } }, { userEnteredValue: { formulaValue: "=B2*0.1" } }] },
+        ],
+      }],
+    };
+    mockFetchSheetOverviewGrid.mockResolvedValue({
+      overview: { properties: { title: "Invoices" }, sheets: [targetSheet] },
+      targetSheet,
+      tailValues: [["2026-01-01", 100, 10]],
+      tailStartRow: 2,
+    });
+
+    const { tools } = registerAndCapture();
+    const res = await tools.get("get_sheet_structure")!({ spreadsheetId: "ss-1", sheetName: "Ledger" }, EXTRA);
+    const structure = JSON.parse(res.content[0].text);
+    expect(structure.writableColumns).toEqual(["A", "B"]);
+    expect(structure.protectedFormulaColumns[0].columnLetter).toBe("C");
+  });
+
+  it("reads matrix from turn artifacts, inserts rows before TOTAL, and sends multi-range batchUpdate", async () => {
+    mockReadTurnJsonFile.mockResolvedValue([["2026-01-02", 500], ["2026-01-03", 700]]);
+    mockInsertRowsBeforeIndex.mockResolvedValue(undefined);
+    mockBatchUpdateRanges.mockResolvedValue({ spreadsheetId: "ss-1", totalUpdatedRows: 2, totalUpdatedColumns: 2, totalUpdatedCells: 4 });
+
+    const { tools } = registerAndCapture();
+    const res = await tools.get("batch_update_values")!(
+      {
+        spreadsheetId: "ss-1",
+        sheetName: "Ledger",
+        sheetId: 7,
+        startRow: 5,
+        insertBeforeRow: 6,
+        payloadFilePath: "transformed_matrix.json",
+        turnId: "turn-55",
+        writableColumns: ["A", "C"],
+      },
+      EXTRA,
+    );
+
+    expect(mockReadTurnJsonFile).toHaveBeenCalledWith("turn-55", "transformed_matrix.json");
+    expect(mockInsertRowsBeforeIndex).toHaveBeenCalledWith("ss-1", 7, 6, 1, { access_token: "at-abc" });
+    expect(mockBatchUpdateRanges).toHaveBeenCalledWith(
+      "ss-1",
+      [
+        { range: "'Ledger'!A5:A6", values: [["2026-01-02"], ["2026-01-03"]] },
+        { range: "'Ledger'!C5:C6", values: [[500], [700]] },
+      ],
+      "USER_ENTERED",
+      { access_token: "at-abc" },
+    );
+    expect(JSON.parse(res.content[0].text).updatedRanges).toEqual(["'Ledger'!A5:A6", "'Ledger'!C5:C6"]);
+  });
+
+  it("marks both get_sheet_structure (readOnly) and batch_update_values (destructive)", () => {
+    const { configs } = registerAndCapture();
+    expect(configs.get("get_sheet_structure")?.annotations).toEqual({ readOnlyHint: true });
+    expect(configs.get("batch_update_values")?.annotations).toEqual({ readOnlyHint: false, destructiveHint: true });
+  });
+
+  it("supports inspecting multiple tabs in a single get_sheet_structure call via sheetNames", async () => {
+    const tabA = {
+      properties: { sheetId: 1, title: "Orders", index: 0, gridProperties: { rowCount: 20, columnCount: 2 } },
+      data: [{ startRow: 0, rowData: [{ values: [{ formattedValue: "ID" }, { formattedValue: "Qty" }] }] }],
+    };
+    const tabB = {
+      properties: { sheetId: 2, title: "Catalog", index: 1, gridProperties: { rowCount: 20, columnCount: 2 } },
+      data: [{ startRow: 0, rowData: [{ values: [{ formattedValue: "SKU" }, { formattedValue: "Price" }] }] }],
+    };
+    mockFetchSheetOverviewGrid
+      .mockResolvedValueOnce({ overview: { properties: { title: "WB" }, sheets: [tabA, tabB] }, targetSheet: tabA })
+      .mockResolvedValueOnce({ overview: { properties: { title: "WB" }, sheets: [tabA, tabB] }, targetSheet: tabB });
+
+    const { tools } = registerAndCapture();
+    const res = await tools.get("get_sheet_structure")!(
+      { spreadsheetId: "ss-1", sheetNames: ["Orders", "Catalog"] },
+      EXTRA,
+    );
+    const parsed = JSON.parse(res.content[0].text);
+    expect(parsed.sheets).toHaveLength(2);
+    expect(parsed.sheets.map((s: { activeSheet: { title: string } }) => s.activeSheet.title)).toEqual(["Orders", "Catalog"]);
+  });
+
+  it("chunks large batch_update_values payloads into <= 1500-row API requests while inserting footer buffer once", async () => {
+    const bigMatrix = Array.from({ length: 1600 }, (_, i) => [`ORD-${i + 1}`, i + 1]);
+    mockReadTurnJsonFile.mockResolvedValue(bigMatrix);
+    mockInsertRowsBeforeIndex.mockResolvedValue(undefined);
+    mockBatchUpdateRanges
+      .mockResolvedValueOnce({ spreadsheetId: "ss-1", totalUpdatedRows: 1500, totalUpdatedColumns: 2, totalUpdatedCells: 3000 })
+      .mockResolvedValueOnce({ spreadsheetId: "ss-1", totalUpdatedRows: 100, totalUpdatedColumns: 2, totalUpdatedCells: 200 });
+
+    const { tools } = registerAndCapture();
+    const res = await tools.get("batch_update_values")!(
+      {
+        spreadsheetId: "ss-1",
+        sheetName: "Ledger",
+        sheetId: 7,
+        startRow: 4,
+        insertBeforeRow: 5,
+        payloadFilePath: "big.json",
+        turnId: "turn-big",
+        writableColumns: ["A", "C"],
+      },
+      EXTRA,
+    );
+
+    expect(mockInsertRowsBeforeIndex).toHaveBeenCalledTimes(1);
+    expect(mockBatchUpdateRanges).toHaveBeenCalledTimes(2);
+    const body = JSON.parse(res.content[0].text);
+    expect(body.updatedRows).toBe(1600);
+    expect(body.updatedCells).toBe(3200);
+    expect(body.chunksExecuted).toBe(2);
+  });
+
+  it("preserves leading-zero strings, copies template formulas via PASTE_FORMULA, applies DATE format, and expands footer SUM", async () => {
+    mockReadTurnJsonFile.mockResolvedValue([
+      ["2026-12-06", "0826441582", 5],
+      ["2026-12-07", "0901234567", 2],
+    ]);
+    mockInsertRowsBeforeIndex.mockResolvedValue(undefined);
+    mockBatchUpdateRanges.mockResolvedValue({
+      spreadsheetId: "ss-1",
+      totalUpdatedRows: 2,
+      totalUpdatedColumns: 3,
+      totalUpdatedCells: 6,
+    });
+    // Call 1: template row (row 6); Call 2: shifted footer row (row 9)
+    mockReadRowFormulas
+      .mockResolvedValueOnce(["2026-11-30", "0901000000", 2, "=C6*100", "=D6*0.1"])
+      .mockResolvedValueOnce(["", "", "=SUM(C6)", "=SUM(D6)", "=SUM(E6)"]);
+
+    const { tools } = registerAndCapture();
+    const res = await tools.get("batch_update_values")!(
+      {
+        spreadsheetId: "ss-1",
+        sheetName: "Report",
+        sheetId: 7,
+        startRow: 7,
+        insertBeforeRow: 7,
+        payloadFilePath: "data.json",
+        turnId: "turn-post",
+        writableColumns: ["A", "B", "C"],
+      },
+      EXTRA,
+    );
+
+    // Leading zeros preserved in first batchUpdateRanges call
+    expect(mockBatchUpdateRanges).toHaveBeenNthCalledWith(
+      1,
+      "ss-1",
+      [
+        {
+          range: "'Report'!A7:C8",
+          values: [
+            ["2026-12-06", "'0826441582", 5],
+            ["2026-12-07", "'0901234567", 2],
+          ],
+        },
+      ],
+      "USER_ENTERED",
+      { access_token: "at-abc" },
+    );
+
+    // Post-write batchUpdate sent PASTE_FORMULA for D:E and DATE format for col A
+    expect(mockApplyPostWriteRequests).toHaveBeenCalledWith(
+      "ss-1",
+      [
+        {
+          copyPaste: {
+            source: { sheetId: 7, startRowIndex: 5, endRowIndex: 6, startColumnIndex: 3, endColumnIndex: 5 },
+            destination: { sheetId: 7, startRowIndex: 6, endRowIndex: 8, startColumnIndex: 3, endColumnIndex: 5 },
+            pasteType: "PASTE_FORMULA",
+            pasteOrientation: "NORMAL",
+          },
+        },
+        {
+          repeatCell: {
+            range: { sheetId: 7, startRowIndex: 6, endRowIndex: 8, startColumnIndex: 0, endColumnIndex: 1 },
+            cell: { userEnteredFormat: { numberFormat: { type: "DATE", pattern: "yyyy-mm-dd" } } },
+            fields: "userEnteredFormat.numberFormat",
+          },
+        },
+      ],
+      { access_token: "at-abc" },
+    );
+
+    // Expanded footer =SUM(...) ranges at row 9
+    expect(mockBatchUpdateRanges).toHaveBeenNthCalledWith(
+      2,
+      "ss-1",
+      [
+        { range: "'Report'!C9", values: [["=SUM(C6:C8)"]] },
+        { range: "'Report'!D9", values: [["=SUM(D6:D8)"]] },
+        { range: "'Report'!E9", values: [["=SUM(E6:E8)"]] },
+      ],
+      "USER_ENTERED",
+      { access_token: "at-abc" },
+    );
+
+    const body = JSON.parse(res.content[0].text);
+    expect(body.formulaSpansCopied).toBe(1);
+    expect(body.dateColumnsFormatted).toBe(1);
+    expect(body.footerFormulasExpanded).toBe(3);
   });
 });

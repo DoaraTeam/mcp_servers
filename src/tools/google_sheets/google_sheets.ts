@@ -1,7 +1,28 @@
 import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { sheetsFetch, type GoogleSheetsConnectionConfig } from "@/tools/google_sheets/utils/google-sheets-client.js";
-import { withErrorHandling } from "@/core/errors.js";
+import {
+  applyPostWriteRequests,
+  batchUpdateRanges,
+  fetchSheetOverviewGrid,
+  insertRowsBeforeIndex,
+  readRowFormulas,
+  sheetsFetch,
+  type GoogleSheetsConnectionConfig,
+} from "@/tools/google_sheets/utils/google-sheets-client.js";
+import {
+  analyzeSheetLayout,
+  calculateBatchChunkSize,
+  computeExpandedFooterUpdates,
+  detectIsoDateColumnIndices,
+  findFormulaGapSpansFromRow,
+  normalizeMatrixForUserEntered,
+  quoteA1SheetName,
+  splitMatrixByWritableSpans,
+  type BatchRangeSlice,
+  type CellMatrixValue,
+} from "@/tools/google_sheets/utils/sheet-layout-analyzer.js";
+import { readTurnJsonFile } from "@/core/turn-artifacts.js";
+import { ValidationError, withErrorHandling } from "@/core/errors.js";
 import { withAuthContext } from "@/core/with-auth-context.js";
 
 const PROVIDER = "google_sheets";
@@ -28,6 +49,149 @@ interface CreatedSpreadsheet {
 }
 
 type CellValue = string | number | boolean;
+
+interface BatchUpdateArgs {
+  spreadsheetId: string;
+  sheetName?: string;
+  startRow?: number;
+  range?: string;
+  values?: CellMatrixValue[][];
+  payloadFilePath?: string;
+  turnId?: string;
+  writableColumns?: string[];
+  insertBeforeRow?: number;
+  sheetId?: number;
+  valueInputOption?: "USER_ENTERED" | "RAW";
+}
+
+async function resolveBatchMatrix(args: BatchUpdateArgs): Promise<CellMatrixValue[][]> {
+  if (Array.isArray(args.values) && args.values.length > 0) return args.values;
+  const filePath = args.payloadFilePath?.trim();
+  const turnId = args.turnId?.trim();
+  if (!filePath || !turnId) {
+    throw new ValidationError("Cần truyền values (mảng 2D) hoặc cả payloadFilePath + turnId.");
+  }
+  const loaded = await readTurnJsonFile<unknown>(turnId, filePath);
+  if (!Array.isArray(loaded) || loaded.length === 0) {
+    throw new ValidationError(`File "${filePath}" không chứa mảng 2D hợp lệ.`);
+  }
+  return loaded as CellMatrixValue[][];
+}
+
+async function syncPostWriteSheetState(params: {
+  args: BatchUpdateArgs;
+  rawMatrix: CellMatrixValue[][];
+  startRow: number;
+  endRow: number;
+  valueInputOption: "USER_ENTERED" | "RAW";
+  config: GoogleSheetsConnectionConfig | undefined;
+}): Promise<{
+  formulaSpansCopied: number;
+  dateColumnsFormatted: number;
+  footerFormulasExpanded: number;
+}> {
+  const { args, rawMatrix, startRow, endRow, valueInputOption, config } = params;
+  if (!args.sheetName || args.sheetId === undefined) {
+    return { formulaSpansCopied: 0, dateColumnsFormatted: 0, footerFormulasExpanded: 0 };
+  }
+
+  const batchRequests: Record<string, unknown>[] = [];
+  let formulaSpansCopied = 0;
+
+  if (startRow > 2 && args.writableColumns && args.writableColumns.length > 0) {
+    const templateRow = await readRowFormulas(args.spreadsheetId, args.sheetName, startRow - 1, config);
+    const spans = findFormulaGapSpansFromRow(templateRow, args.writableColumns);
+    for (const span of spans) {
+      formulaSpansCopied += 1;
+      batchRequests.push({
+        copyPaste: {
+          source: {
+            sheetId: args.sheetId,
+            startRowIndex: startRow - 2,
+            endRowIndex: startRow - 1,
+            startColumnIndex: span.startColIndex,
+            endColumnIndex: span.endColIndex + 1,
+          },
+          destination: {
+            sheetId: args.sheetId,
+            startRowIndex: startRow - 1,
+            endRowIndex: endRow,
+            startColumnIndex: span.startColIndex,
+            endColumnIndex: span.endColIndex + 1,
+          },
+          pasteType: "PASTE_FORMULA",
+          pasteOrientation: "NORMAL",
+        },
+      });
+    }
+  }
+
+  let dateColumnsFormatted = 0;
+  if (valueInputOption === "USER_ENTERED") {
+    const isoColIndices = detectIsoDateColumnIndices(rawMatrix, args.writableColumns);
+    for (const colIdx of isoColIndices) {
+      dateColumnsFormatted += 1;
+      batchRequests.push({
+        repeatCell: {
+          range: {
+            sheetId: args.sheetId,
+            startRowIndex: startRow - 1,
+            endRowIndex: endRow,
+            startColumnIndex: colIdx,
+            endColumnIndex: colIdx + 1,
+          },
+          cell: {
+            userEnteredFormat: {
+              numberFormat: { type: "DATE", pattern: "yyyy-mm-dd" },
+            },
+          },
+          fields: "userEnteredFormat.numberFormat",
+        },
+      });
+    }
+  }
+
+  await applyPostWriteRequests(args.spreadsheetId, batchRequests, config);
+
+  let footerFormulasExpanded = 0;
+  if (args.insertBeforeRow && endRow >= args.insertBeforeRow) {
+    const shiftedFooterRow = startRow + rawMatrix.length;
+    const footerFormulas = await readRowFormulas(args.spreadsheetId, args.sheetName, shiftedFooterRow, config);
+    const updates = computeExpandedFooterUpdates(footerFormulas, startRow, endRow);
+    if (updates.length > 0) {
+      const quotedTab = quoteA1SheetName(args.sheetName);
+      const footerSlices: BatchRangeSlice[] = updates.map((u) => ({
+        range: `${quotedTab}!${u.columnLetter}${shiftedFooterRow}`,
+        values: [[u.formula]],
+      }));
+      await batchUpdateRanges(args.spreadsheetId, footerSlices, "USER_ENTERED", config);
+      footerFormulasExpanded = updates.length;
+    }
+  }
+
+  return { formulaSpansCopied, dateColumnsFormatted, footerFormulasExpanded };
+}
+
+function prepareBatchSlices(
+  args: BatchUpdateArgs,
+  matrixChunk: CellMatrixValue[][],
+  chunkStartRow: number,
+  isFirstChunk: boolean,
+): BatchRangeSlice[] {
+  if (args.writableColumns && args.writableColumns.length > 0) {
+    if (!args.sheetName) throw new ValidationError("Cần truyền sheetName khi tách ghi theo writableColumns.");
+    return splitMatrixByWritableSpans({
+      sheetName: args.sheetName,
+      startRow: chunkStartRow,
+      writableColumns: args.writableColumns,
+      matrix: matrixChunk,
+    });
+  }
+  const targetRange =
+    (isFirstChunk ? args.range?.trim() : undefined) ||
+    (args.sheetName ? `${quoteA1SheetName(args.sheetName)}!A${chunkStartRow}` : `Sheet1!A${chunkStartRow}`);
+  return [{ range: targetRange, values: matrixChunk }];
+}
 
 export function registerGoogleSheetsTools(server: McpServer) {
   // 1. TOOL: GET SPREADSHEET INFO (khám phá — biết có tab nào trước khi đọc/ghi)
@@ -190,7 +354,127 @@ export function registerGoogleSheetsTools(server: McpServer) {
     ),
   );
 
-  // 6. PROMPT: FORMAT SHEET DATA
+  // 6. TOOL: GET SHEET STRUCTURE (soát tổng thể format, merges, header đa tầng, nhiều tab)
+  server.registerTool(
+    "get_sheet_structure",
+    {
+      description:
+        "Quét tổng thể cấu trúc & định dạng của 1 hoặc nhiều tab Google Sheet thật (merges, banner, header đa tầng, cột công thức xen kẽ cần khóa, Data Validation dropdown, dòng dữ liệu cuối và ranh giới footer). BẮT BUỘC gọi trước khi map/ghi ETL để tránh ghi đè công thức.",
+      inputSchema: {
+        spreadsheetId: z.string().describe("ID spreadsheet (đoạn giữa /d/ và /edit)"),
+        sheetName: z.string().optional().describe("Tên 1 tab cần soi (mặc định tab đầu tiên)"),
+        sheetNames: z.array(z.string()).max(5).optional().describe("Danh sách nhiều tab cần soi cùng lúc (tối đa 5 tab)"),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    withErrorHandling(
+      "get_sheet_structure",
+      withAuthContext(
+        PROVIDER,
+        async (
+          { spreadsheetId, sheetName, sheetNames }: { spreadsheetId: string; sheetName?: string; sheetNames?: string[] },
+          config: GoogleSheetsConnectionConfig | undefined,
+        ) => {
+          if (sheetNames && sheetNames.length > 0) {
+            const sheets = await Promise.all(
+              sheetNames.map(async (tab) => {
+                const { overview, targetSheet, tailValues, tailStartRow } = await fetchSheetOverviewGrid(spreadsheetId, tab, config);
+                return analyzeSheetLayout({ spreadsheetId, overview, targetSheet, tailValues, tailStartRow });
+              }),
+            );
+            return { content: [{ type: "text" as const, text: JSON.stringify({ spreadsheetId, sheets }, null, 2) }] };
+          }
+          const { overview, targetSheet, tailValues, tailStartRow } = await fetchSheetOverviewGrid(spreadsheetId, sheetName, config);
+          const structure = analyzeSheetLayout({ spreadsheetId, overview, targetSheet, tailValues, tailStartRow });
+          return { content: [{ type: "text" as const, text: JSON.stringify(structure, null, 2) }] };
+        },
+      ),
+    ),
+  );
+
+  // 7. TOOL: BATCH UPDATE VALUES (ghi multi-range atomic + chia chunk lớn + chèn dòng trước ranh giới footer)
+  server.registerTool(
+    "batch_update_values",
+    {
+      description:
+        "Ghi dữ liệu hàng loạt lên Google Sheet (values:batchUpdate, tự chia chunk khi dữ liệu lớn). Hỗ trợ đọc mảng 2D từ file JSON ở /tmp/artifacts/{turnId}/, tự tách dải cột rời (writableColumns) nhảy qua cột công thức, và tự chèn dòng trống (insertBeforeRow) nếu bên dưới có dòng ranh giới footer.",
+      inputSchema: {
+        spreadsheetId: z.string().describe("ID spreadsheet đích"),
+        sheetName: z.string().optional().describe("Tên tab đích (bắt buộc nếu dùng writableColumns)"),
+        startRow: z.number().int().min(1).optional().describe("Dòng bắt đầu ghi (1-based, vd firstEmptyRowIndex)"),
+        range: z.string().optional().describe("Range A1 đơn giản nếu không tách writableColumns"),
+        values: z.array(z.array(z.union([z.string(), z.number(), z.boolean(), z.null()]))).optional(),
+        payloadFilePath: z.string().optional().describe("Tên/đường dẫn file JSON mảng 2D trong /tmp/artifacts/{turnId}/"),
+        turnId: z.string().optional().describe("ID turn chứa payloadFilePath"),
+        writableColumns: z.array(z.string()).optional().describe("Danh sách cột được ghi, vd ['B','D','E'] — tự tách dải nhảy qua cột công thức"),
+        insertBeforeRow: z.number().int().min(1).optional().describe("Dòng footer cần đẩy xuống trước khi ghi"),
+        sheetId: z.number().int().min(0).optional().describe("sheetId số nguyên (bắt buộc khi dùng insertBeforeRow)"),
+        valueInputOption: z.enum(["USER_ENTERED", "RAW"]).optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true },
+    },
+    withErrorHandling(
+      "batch_update_values",
+      withAuthContext(PROVIDER, async (args: BatchUpdateArgs, config: GoogleSheetsConnectionConfig | undefined) => {
+        const rawMatrix = await resolveBatchMatrix(args);
+        const startRow = args.startRow ?? 2;
+        if (args.insertBeforeRow && startRow + rawMatrix.length - 1 >= args.insertBeforeRow) {
+          if (args.sheetId === undefined) throw new ValidationError("Cần truyền sheetId khi dùng insertBeforeRow để chèn dòng trước ranh giới footer.");
+          await insertRowsBeforeIndex(args.spreadsheetId, args.sheetId, args.insertBeforeRow, startRow + rawMatrix.length - args.insertBeforeRow, config);
+        }
+
+        const valueInputOption = args.valueInputOption ?? "USER_ENTERED";
+        const matrix = normalizeMatrixForUserEntered(rawMatrix, valueInputOption);
+        const colsPerRow = args.writableColumns?.length || matrix[0]?.length || 1;
+        const chunkSize = calculateBatchChunkSize(colsPerRow);
+        const updatedRanges: string[] = [];
+        let totalUpdatedRows = 0;
+        let totalUpdatedColumns = 0;
+        let totalUpdatedCells = 0;
+        let chunksExecuted = 0;
+
+        for (let offset = 0; offset < matrix.length; offset += chunkSize) {
+          const chunk = matrix.slice(offset, offset + chunkSize);
+          const slices = prepareBatchSlices(args, chunk, startRow + offset, offset === 0);
+          const apiResult = await batchUpdateRanges(args.spreadsheetId, slices, valueInputOption, config);
+          chunksExecuted += 1;
+          for (const slice of slices) updatedRanges.push(slice.range);
+          totalUpdatedRows += apiResult.totalUpdatedRows ?? chunk.length;
+          totalUpdatedColumns = Math.max(totalUpdatedColumns, apiResult.totalUpdatedColumns ?? (chunk[0]?.length ?? 0));
+          totalUpdatedCells += apiResult.totalUpdatedCells ?? 0;
+        }
+
+        const endRow = startRow + matrix.length - 1;
+        const postWrite = await syncPostWriteSheetState({
+          args,
+          rawMatrix,
+          startRow,
+          endRow,
+          valueInputOption,
+          config,
+        });
+
+        return {
+          content: [{
+            type: "text" as const,
+            text: JSON.stringify({
+              spreadsheetId: args.spreadsheetId,
+              updatedRanges,
+              updatedRows: totalUpdatedRows,
+              updatedColumns: totalUpdatedColumns,
+              updatedCells: totalUpdatedCells,
+              ...(chunksExecuted > 1 ? { chunksExecuted } : {}),
+              ...(postWrite.formulaSpansCopied > 0 ? { formulaSpansCopied: postWrite.formulaSpansCopied } : {}),
+              ...(postWrite.dateColumnsFormatted > 0 ? { dateColumnsFormatted: postWrite.dateColumnsFormatted } : {}),
+              ...(postWrite.footerFormulasExpanded > 0 ? { footerFormulasExpanded: postWrite.footerFormulasExpanded } : {}),
+            }, null, 2),
+          }],
+        };
+      }),
+    ),
+  );
+
+  // 8. PROMPT: FORMAT SHEET DATA
   server.registerPrompt(
     "format_sheet_data",
     {

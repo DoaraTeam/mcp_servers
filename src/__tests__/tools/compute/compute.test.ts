@@ -42,6 +42,15 @@ describe("run_python", () => {
     expect(JSON.parse(result.content[0].text)).toEqual({ stdout: "3\n", stderr: "", exitCode: 0, timedOut: false });
   });
 
+  it("forwards trimmed turnId option to runPythonSandboxed when supplied", async () => {
+    mockRunPythonSandboxed.mockResolvedValue({ stdout: "rows=10\n", stderr: "", exitCode: 0, timedOut: false });
+
+    const { tools } = registerAndCapture();
+    await tools.get("run_python")!({ code: "print('rows=10')", turnId: "  turn-abc  ", timeoutMs: 12000 }, {});
+
+    expect(mockRunPythonSandboxed).toHaveBeenCalledWith("print('rows=10')", 12000, { turnId: "turn-abc" });
+  });
+
   it("fails cleanly (isError, no crash) when runPythonSandboxed rejects — e.g. blocked pattern or spawn failure", async () => {
     mockRunPythonSandboxed.mockRejectedValue(new Error("Code chứa pattern bị chặn (khớp /\\bimport\\s+os\\b/)"));
 
@@ -54,9 +63,9 @@ describe("run_python", () => {
 });
 
 describe("risk annotations (Giai đoạn 3 — Risk Gate đọc field này để chặn tool nguy hiểm)", () => {
-  it("marks run_python with destructiveHint: true — subprocess-level sandbox only, not container isolation, runs UNGATED today", () => {
+  it("marks run_python with destructiveHint: false — isolated Docker container (--network=none --read-only, per-turn sandbox)", () => {
     const { configs } = registerAndCapture();
 
-    expect(configs.get("run_python")?.annotations).toEqual({ readOnlyHint: false, destructiveHint: true });
+    expect(configs.get("run_python")?.annotations).toEqual({ readOnlyHint: false, destructiveHint: false });
   });
 });

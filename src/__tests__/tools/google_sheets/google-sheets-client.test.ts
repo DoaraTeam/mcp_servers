@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { sheetsFetch } from "@/tools/google_sheets/utils/google-sheets-client.js";
+import { fetchSheetOverviewGrid, sheetsFetch } from "@/tools/google_sheets/utils/google-sheets-client.js";
 import { AuthenticationError } from "@/core/errors.js";
 
 function jsonResponse(status: number, body: unknown): Response {
@@ -56,5 +56,38 @@ describe("sheetsFetch", () => {
     } as Response);
 
     await expect(sheetsFetch("/sheet-1", { access_token: "t" })).rejects.toThrow(/403/);
+  });
+
+  it("retries transient HTTP 429 rate-limit responses and succeeds on retry", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.mocked(fetch)
+        .mockResolvedValueOnce(jsonResponse(429, { error: "Rate Limit Exceeded" }))
+        .mockResolvedValueOnce(jsonResponse(200, { properties: { title: "Recovered" } }));
+
+      const promise = sheetsFetch("/sheet-1", { access_token: "t" });
+      await vi.advanceTimersByTimeAsync(5_000);
+      const result = await promise;
+
+      expect(result).toEqual({ properties: { title: "Recovered" } });
+      expect(fetch).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("scans tail rows across columns A:AZ instead of truncating at :F when rowCount > 120", async () => {
+    const sheetMeta = {
+      properties: { sheetId: 0, title: "BigSheet", index: 0, gridProperties: { rowCount: 300, columnCount: 20 } },
+    };
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(jsonResponse(200, { properties: { title: "WB" }, sheets: [sheetMeta] }))
+      .mockResolvedValueOnce(jsonResponse(200, { properties: { title: "WB" }, sheets: [{ ...sheetMeta, data: [] }] }))
+      .mockResolvedValueOnce(jsonResponse(200, { values: [["R121"]] }));
+
+    await fetchSheetOverviewGrid("ss-1", "BigSheet", { access_token: "t" });
+
+    const tailUrl = String(vi.mocked(fetch).mock.calls[2]![0]);
+    expect(decodeURIComponent(tailUrl)).toContain("values/'BigSheet'!A121:AZ300");
   });
 });

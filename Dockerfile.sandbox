@@ -1,0 +1,22 @@
+FROM python:3.11-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PYTHONPATH=/opt/sandbox_sdk
+
+RUN pip install --no-cache-dir \
+    pandas==2.2.3 \
+    openpyxl==3.1.5 \
+    python-dateutil==2.9.0.post0
+
+COPY docker/sandbox/ /opt/sandbox_sdk/
+RUN chmod -R a+rX /opt/sandbox_sdk
+
+RUN groupadd --gid 1000 sandbox && \
+    useradd --uid 1000 --gid 1000 --create-home sandbox && \
+    mkdir -p /tmp/artifacts && \
+    chown 1000:1000 /tmp/artifacts
+
+USER 1000:1000
+WORKDIR /tmp

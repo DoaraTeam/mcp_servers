@@ -52,6 +52,11 @@ services:
 
       # Phải khớp MCP_SERVER_INTERNAL_API_KEY bên slack-be
       MCP_SERVER_INTERNAL_API_KEY: ${MCP_SERVER_INTERNAL_API_KEY}
+      ARTIFACTS_DIR: ${ARTIFACTS_DIR:-/tmp/artifacts}
+      ARTIFACTS_HOST_DIR: ${ARTIFACTS_HOST_DIR:-}
+      PYTHON_SANDBOX_IMAGE: ${PYTHON_SANDBOX_IMAGE:-mcp-python-sandbox:3.11}
+    volumes:
+      - ${ARTIFACTS_HOST_DIR:-./.tmp/artifacts}:${ARTIFACTS_DIR:-/tmp/artifacts}:rw
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:3008/health || exit 1"]
       interval: 10s

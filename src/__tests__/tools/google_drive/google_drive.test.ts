@@ -1,10 +1,15 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 const mockGetAuthContextByProvider = vi.hoisted(() => vi.fn());
 const mockDriveFetch = vi.hoisted(() => vi.fn());
 const mockDriveFetchText = vi.hoisted(() => vi.fn());
+const mockDriveFetchBuffer = vi.hoisted(() => vi.fn());
 const mockUploadTextFile = vi.hoisted(() => vi.fn());
+const mockUploadBinaryFile = vi.hoisted(() => vi.fn());
 
 vi.mock("@/core/mcp-auth-client.js", () => ({
   getAuthContextByProvider: mockGetAuthContextByProvider,
@@ -13,7 +18,9 @@ vi.mock("@/core/mcp-auth-client.js", () => ({
 vi.mock("@/tools/google_drive/utils/google-drive-client.js", () => ({
   driveFetch: mockDriveFetch,
   driveFetchText: mockDriveFetchText,
+  driveFetchBuffer: mockDriveFetchBuffer,
   uploadTextFile: mockUploadTextFile,
+  uploadBinaryFile: mockUploadBinaryFile,
 }));
 
 import { registerGoogleDriveTools } from "@/tools/google_drive/google_drive.js";
@@ -164,5 +171,63 @@ describe("risk annotations (Giai đoạn 3 — Risk Gate đọc field này để
     const { configs } = registerAndCapture();
 
     expect(configs.get("upload_text_file")?.annotations).toEqual({ readOnlyHint: false, destructiveHint: true });
+  });
+});
+
+describe("download_drive_file_to_artifacts & upload_artifact_file", () => {
+  let tmpBase: string;
+  const prevArtifactsDir = process.env.ARTIFACTS_DIR;
+
+  beforeEach(() => {
+    tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), "mcp-drive-artifacts-"));
+    process.env.ARTIFACTS_DIR = tmpBase;
+  });
+
+  afterEach(() => {
+    if (prevArtifactsDir === undefined) delete process.env.ARTIFACTS_DIR;
+    else process.env.ARTIFACTS_DIR = prevArtifactsDir;
+    fs.rmSync(tmpBase, { recursive: true, force: true });
+  });
+
+  it("downloads binary .xlsx from Drive into /tmp/artifacts/{turnId}/", async () => {
+    const xlsxBytes = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
+    mockDriveFetch.mockResolvedValue({
+      name: "orders_2026.xlsx",
+      mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    });
+    mockDriveFetchBuffer.mockResolvedValue(xlsxBytes);
+
+    const { tools } = registerAndCapture();
+    const res = await tools.get("download_drive_file_to_artifacts")!(
+      { fileId: "drv-1", turnId: "turn-drive-1" },
+      EXTRA,
+    );
+    const parsed = JSON.parse(res.content[0].text);
+    expect(parsed.status).toBe("saved_to_artifacts");
+    expect(parsed.containerPath).toBe("/tmp/artifacts/turn-drive-1/orders_2026.xlsx");
+    expect(parsed.byteSize).toBe(4);
+    expect(fs.readFileSync(path.join(tmpBase, "turn-drive-1", "orders_2026.xlsx"))).toEqual(xlsxBytes);
+  });
+
+  it("uploads error_rows.csv from turn artifacts dir to Google Drive with inferred text/csv MIME", async () => {
+    const turnDir = path.join(tmpBase, "turn-drive-2");
+    fs.mkdirSync(turnDir, { recursive: true });
+    fs.writeFileSync(path.join(turnDir, "error_rows.csv"), "id,reason\n1,bad_date\n", "utf8");
+    mockUploadBinaryFile.mockResolvedValue({ id: "drv-out-1", name: "error_rows.csv", webViewLink: "https://drive.google.com/file/d/drv-out-1" });
+
+    const { tools } = registerAndCapture();
+    const res = await tools.get("upload_artifact_file")!(
+      { turnId: "turn-drive-2", filePath: "error_rows.csv", folderId: "folder-9" },
+      EXTRA,
+    );
+
+    expect(mockUploadBinaryFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: "error_rows.csv",
+        mimeType: "text/csv",
+        folderId: "folder-9",
+      }),
+    );
+    expect(JSON.parse(res.content[0].text).id).toBe("drv-out-1");
   });
 });

@@ -3,7 +3,12 @@ import * as os from "os";
 import { randomUUID } from "crypto";
 import { createMcpServer as createHttpMcpServer } from "@/core/http_standard/index.js";
 import { createStdioMcpServer } from "@/core/stdio_standard/index.js";
-import { createStreamableHttpServer, type AgentMap } from "@/core/streamable_http_standard/index.js";
+import {
+  createStreamableHttpServer,
+  type AgentMap,
+  type McpProviderDescriptor,
+  type ProviderAuthMode,
+} from "@/core/streamable_http_standard/index.js";
 import { createRelayOutboundServer } from "@/core/relay_outbound/index.js";
 import { registerSqlServerTools } from "@/tools/sql_server/sql_server.js";
 import { registerGithubTools } from "@/tools/github/github.js";
@@ -15,6 +20,7 @@ import { registerGoogleCalendarTools } from "@/tools/google_calendar/google_cale
 import { registerSlackTools } from "@/tools/slack/slack.js";
 import { registerNotionTools } from "@/tools/notion/notion.js";
 import { registerComputeTools } from "@/tools/compute/compute.js";
+import { ReadOnlyIpcDispatcher } from "@/tools/compute/utils/ptc-ipc-bridge.js";
 import { createLogger } from "@/core/logger.js";
 import { startRelayOutboundMode } from "@/tools/relay/start-relay.js";
 
@@ -24,18 +30,98 @@ const log = createLogger({ module: "bootstrap" });
 // (VD /mcp/sql_server, /mcp/github). Thêm domain mới chỉ cần thêm 1 dòng ở
 // đây, KHÔNG cần tạo repo/service riêng (xem README — bài học từ lần đầu
 // làm agent_github thành 1 repo tách biệt, thừa deploy/CI cho 1 domain nhỏ).
-const agents: AgentMap = {
-  sql_server: registerSqlServerTools,
-  github: registerGithubTools,
-  google_sheets: registerGoogleSheetsTools,
-  google_docs: registerGoogleDocsTools,
-  google_mail: registerGoogleMailTools,
-  google_drive: registerGoogleDriveTools,
-  google_calendar: registerGoogleCalendarTools,
-  slack: registerSlackTools,
-  notion: registerNotionTools,
-  compute: registerComputeTools,
+interface DomainDefinition {
+  register: AgentMap[string];
+  label: string;
+  description: string;
+  authType: ProviderAuthMode;
+}
+
+const DOMAIN_DEFINITIONS: Record<string, DomainDefinition> = {
+  sql_server: {
+    register: registerSqlServerTools,
+    label: "SQL Server",
+    description: "Truy vấn schema và dữ liệu trên SQL Server.",
+    authType: "form",
+  },
+  github: {
+    register: registerGithubTools,
+    label: "GitHub",
+    description: "Truy cập repository, issue, pull request trên GitHub.",
+    authType: "oauth2",
+  },
+  google_sheets: {
+    register: registerGoogleSheetsTools,
+    label: "Google Sheets",
+    description: "Đọc, phân tích cấu trúc và cập nhật dữ liệu bảng tính Google Sheets.",
+    authType: "oauth2",
+  },
+  google_docs: {
+    register: registerGoogleDocsTools,
+    label: "Google Docs",
+    description: "Đọc và chỉnh sửa nội dung tài liệu Google Docs.",
+    authType: "oauth2",
+  },
+  google_mail: {
+    register: registerGoogleMailTools,
+    label: "Gmail",
+    description: "Đọc, soạn và gửi email qua Gmail.",
+    authType: "oauth2",
+  },
+  google_drive: {
+    register: registerGoogleDriveTools,
+    label: "Google Drive",
+    description: "Tìm kiếm, tải về và upload file lên Google Drive.",
+    authType: "oauth2",
+  },
+  google_calendar: {
+    register: registerGoogleCalendarTools,
+    label: "Google Calendar",
+    description: "Đọc và quản lý sự kiện trên Google Calendar.",
+    authType: "oauth2",
+  },
+  slack: {
+    register: registerSlackTools,
+    label: "Slack",
+    description: "Gửi tin nhắn thông báo và tra cứu lịch sử kênh Slack.",
+    authType: "oauth2",
+  },
+  notion: {
+    register: registerNotionTools,
+    label: "Notion",
+    description: "Đọc và chỉnh sửa trang/database trên Notion.",
+    authType: "oauth2",
+  },
+  compute: {
+    register: registerComputeTools,
+    label: "Python Compute",
+    description: "Chạy code Python trong Docker Sandbox cách ly mạng (--network=none) để xử lý CSV/Excel và tính toán chính xác.",
+    authType: "system",
+  },
 };
+
+const NON_COMPUTE_REGISTRARS: AgentMap = Object.fromEntries(
+  Object.entries(DOMAIN_DEFINITIONS)
+    .filter(([id]) => id !== "compute")
+    .map(([id, def]) => [id, def.register]),
+);
+
+const ipcDispatcher = new ReadOnlyIpcDispatcher(NON_COMPUTE_REGISTRARS);
+
+const agents: AgentMap = {
+  ...NON_COMPUTE_REGISTRARS,
+  compute: (server) => registerComputeTools(server, ipcDispatcher),
+};
+
+const PROVIDER_CATALOG: McpProviderDescriptor[] = Object.entries(DOMAIN_DEFINITIONS).map(
+  ([id, def]) => ({
+    id,
+    label: def.label,
+    description: def.description,
+    authType: def.authType,
+    endpointPath: `/mcp/${id}`,
+  }),
+);
 
 async function bootstrap() {
   const transportMode = process.env.MCP_TRANSPORT ?? "streamable_http";
@@ -65,6 +151,7 @@ async function bootstrap() {
       const mcp = createStreamableHttpServer(
         { name: "mcp_agent", version: "1.0.0", port: Number(process.env.PORT) || 3008 },
         agents,
+        PROVIDER_CATALOG,
       );
       await mcp.start();
       break;

@@ -1,4 +1,4 @@
-import { AuthenticationError } from "@/core/errors.js";
+import { AuthenticationError, ValidationError } from "@/core/errors.js";
 
 /** Config mcp-auth trả về cho provider "google_drive" — provider này là OAuth
  * (mcp_auth/src/constants/providers.ts), nên field duy nhất quan tâm là
@@ -100,5 +100,64 @@ export async function uploadTextFile(
     throw new Error(`Google Drive API trả lỗi ${res.status} ${res.statusText}: ${errBody.slice(0, 300)}`);
   }
 
+  return (await res.json()) as UploadedDriveFile;
+}
+
+export const MAX_DRIVE_BINARY_BYTES = 10 * 1024 * 1024; // 10 MB ceiling
+
+export async function driveFetchBuffer(
+  path: string,
+  config: GoogleDriveConnectionConfig | undefined,
+  maxBytes: number = MAX_DRIVE_BINARY_BYTES,
+): Promise<Buffer> {
+  const res = await driveRequest(path, config);
+  const declaredLength = Number(res.headers.get("content-length") ?? "0");
+  if (Number.isFinite(declaredLength) && declaredLength > maxBytes) {
+    throw new ValidationError(`File Drive vượt quá giới hạn ${maxBytes} bytes.`);
+  }
+  const arrayBuf = await res.arrayBuffer();
+  const buffer = Buffer.from(arrayBuf);
+  if (buffer.length > maxBytes) {
+    throw new ValidationError(`File Drive vượt quá giới hạn ${maxBytes} bytes (${buffer.length}).`);
+  }
+  return buffer;
+}
+
+export async function uploadBinaryFile(params: {
+  name: string;
+  mimeType: string;
+  buffer: Buffer;
+  config: GoogleDriveConnectionConfig | undefined;
+  folderId?: string;
+}): Promise<UploadedDriveFile> {
+  const { name, mimeType, buffer, config, folderId } = params;
+  if (buffer.length > MAX_DRIVE_BINARY_BYTES) {
+    throw new ValidationError(`File upload vượt quá giới hạn ${MAX_DRIVE_BINARY_BYTES} bytes.`);
+  }
+  const token = resolveToken(config);
+  const boundary = "mcp_drive_binary_boundary";
+  const metadata = JSON.stringify({ name, ...(folderId ? { parents: [folderId] } : {}) });
+
+  const headerPart = Buffer.from(
+    `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadata}\r\n` +
+      `--${boundary}\r\nContent-Type: ${mimeType}\r\n\r\n`,
+    "utf8",
+  );
+  const footerPart = Buffer.from(`\r\n--${boundary}--`, "utf8");
+  const payload = Buffer.concat([headerPart, buffer, footerPart]);
+
+  const res = await fetch(`${DRIVE_UPLOAD_BASE}?uploadType=multipart&fields=id,name,webViewLink`, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": `multipart/related; boundary=${boundary}`,
+    },
+    body: payload,
+  });
+
+  if (!res.ok) {
+    const errBody = await res.text();
+    throw new Error(`Google Drive API trả lỗi ${res.status} ${res.statusText}: ${errBody.slice(0, 300)}`);
+  }
   return (await res.json()) as UploadedDriveFile;
 }

@@ -1,32 +1,88 @@
 import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { withErrorHandling } from "@/core/errors.js";
+import { ValidationError, withErrorHandling } from "@/core/errors.js";
 import { runPythonSandboxed } from "@/tools/compute/utils/run-python-sandboxed.js";
+import type { ReadOnlyIpcDispatcher } from "@/tools/compute/utils/ptc-ipc-bridge.js";
 
 /**
- * Domain "compute" — KHÁC hẳn mọi domain khác (sql_server, github...): không
- * có credential/owner nào để lấy qua mcp-auth (không dùng withAuthContext),
- * vì đây không phải hệ thống ngoài cần connect — là năng lực TÍNH TOÁN nội
- * bộ. slack-be phải tự đưa agent này vào danh sách khả dụng KHÔNG ĐIỀU KIỆN
- * (không qua bước "user đã connect chưa" như các agent khác) — xem
- * getAvailableAgents() bên orchestration.
+ * Domain "compute" — năng lực TÍNH TOÁN / ETL nội bộ chạy trong Docker container
+ * cách ly mạng (--network=none, có pandas/openpyxl/python-dateutil). Không cần
+ * credential từ mcp-auth; hỗ trợ tùy chọn Read-Only IPC Bridge cho Anthropic PTC.
  */
-export function registerComputeTools(server: McpServer) {
+export function registerComputeTools(server: McpServer, ipcDispatcher?: ReadOnlyIpcDispatcher) {
   server.registerTool(
     "run_python",
     {
       description:
-        "Chạy 1 đoạn code Python để TÍNH TOÁN/XỬ LÝ dữ liệu chính xác (VD tính %, trung bình, so sánh ngày giờ, sắp xếp/lọc số liệu đã có sẵn) — dùng khi phép tính có thể sai nếu tự làm bằng suy luận ngôn ngữ. KHÔNG dùng để truy cập file/mạng/hệ thống ngoài (import os/subprocess/socket/shutil/sys, open(), eval(), exec() đều bị chặn) — chỉ nhận input qua biến đã gán sẵn trong code, in kết quả ra bằng print(). Chạy trên máy host thật, CHƯA cách ly mạng/filesystem hoàn toàn — chỉ dùng cho tính toán tin tưởng được.",
+        "Chạy code Python (có sẵn pandas, openpyxl, python-dateutil) trong Docker Sandbox cách ly mạng (--network=none). Khi truyền `turnId`, sandbox mount `/tmp/artifacts/{turnId}/` và nếu chạy thành công sẽ TỰ ĐỘNG trả kèm `artifacts` manifest (tên file, kích thước, số dòng, cột, sample ngắn). Khi cần vừa đọc/đối chiếu nhiều nguồn chỉ đọc (SQL, Google Sheets, Drive) ngay bên trong script Python để tránh nhiều vòng ReAct, bật `enableIpc=true` (kèm `turnId`) và import `sandbox_tools`. Hãy gộp đọc, làm sạch, ghi file output và print() tóm tắt cuối cùng vào 1 lần chạy duy nhất.",
       inputSchema: {
-        code: z.string().describe("Code Python cần chạy — PHẢI tự in kết quả ra bằng print(), không có cách nào khác để lấy giá trị trả về"),
-        timeoutMs: z.number().int().min(1000).max(30_000).optional().describe("Thời gian tối đa cho phép chạy (ms), mặc định 10000, tối đa 30000"),
+        code: z
+          .string()
+          .describe(
+            "Code Python cần chạy — PHẢI tự in kết quả ra bằng print() (hoặc ghi file vào /tmp/artifacts/{turnId}/ rồi print tên file)",
+          ),
+        turnId: z
+          .string()
+          .optional()
+          .describe(
+            "ID turn hội thoại (khớp thư mục /tmp/artifacts/{turnId}/) để mount file .csv/.xlsx/.json vào sandbox",
+          ),
+        enableIpc: z
+          .boolean()
+          .optional()
+          .describe(
+            "Bật Read-Only IPC Bridge (Anthropic PTC) để script dùng `from sandbox_tools import sheets_read_range, sheets_get_structure, sql_read_query, drive_download_to_turn` gọi tool chỉ đọc ngay trong sandbox (bắt buộc truyền kèm turnId)",
+          ),
+        timeoutMs: z
+          .number()
+          .int()
+          .min(1000)
+          .max(60_000)
+          .optional()
+          .describe("Thời gian tối đa cho phép chạy (ms), mặc định 10000, tối đa 30000 (hoặc 60000 khi bật enableIpc)"),
       },
-      annotations: { readOnlyHint: false, destructiveHint: true },
+      // Container isolation (--network=none --read-only, scoped to /tmp/artifacts/{turnId}) — không đột biến hệ thống ngoài.
+      annotations: { readOnlyHint: false, destructiveHint: false },
     },
     withErrorHandling(
       "run_python",
-      async ({ code, timeoutMs }: { code: string; timeoutMs?: number }) => {
-        const result = await runPythonSandboxed(code, timeoutMs);
+      async (
+        {
+          code,
+          turnId,
+          enableIpc,
+          timeoutMs,
+        }: {
+          code: string;
+          turnId?: string;
+          enableIpc?: boolean;
+          timeoutMs?: number;
+        },
+        extra?: { authInfo?: { extra?: Record<string, unknown> } },
+      ) => {
+        const trimmedTurnId = turnId?.trim();
+        if (enableIpc) {
+          if (!trimmedTurnId) {
+            throw new ValidationError("Cần truyền turnId khi bật enableIpc.");
+          }
+          if (!ipcDispatcher) {
+            throw new ValidationError("Read-Only IPC Bridge chưa được kích hoạt trên compute server.");
+          }
+        }
+        const ownerId = extra?.authInfo?.extra?.["ownerId"];
+        const onIpcCall =
+          enableIpc && ipcDispatcher
+            ? ipcDispatcher.createRunExecutor({
+                ownerId: typeof ownerId === "string" ? ownerId : undefined,
+                turnId: trimmedTurnId,
+              })
+            : undefined;
+        const result = trimmedTurnId
+          ? await runPythonSandboxed(code, timeoutMs, {
+              turnId: trimmedTurnId,
+              ...(enableIpc ? { enableIpc: true, onIpcCall } : {}),
+            })
+          : await runPythonSandboxed(code, timeoutMs);
         return { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
       },
     ),
