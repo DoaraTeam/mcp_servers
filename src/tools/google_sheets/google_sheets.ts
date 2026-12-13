@@ -5,7 +5,7 @@ import {
   batchUpdateRanges,
   fetchSheetOverviewGrid,
   insertRowsBeforeIndex,
-  readRowFormulas,
+  readRowsFormulas,
   sheetsFetch,
   type GoogleSheetsConnectionConfig,
 } from "@/tools/google_sheets/utils/google-sheets-client.js";
@@ -98,23 +98,34 @@ async function syncPostWriteSheetState(params: {
   const batchRequests: Record<string, unknown>[] = [];
   let formulaSpansCopied = 0;
 
-  if (startRow > 2 && args.writableColumns && args.writableColumns.length > 0) {
-    const templateRow = await readRowFormulas(args.spreadsheetId, args.sheetName, startRow - 1, config);
-    const spans = findFormulaGapSpansFromRow(templateRow, args.writableColumns);
-    for (const span of spans) {
+  if (args.writableColumns && args.writableColumns.length > 0) {
+    const probeStartRow = startRow > 2 ? startRow - 1 : startRow;
+    const probeRows = await readRowsFormulas(args.spreadsheetId, args.sheetName, probeStartRow, startRow, config);
+    const prevRowFormulas = startRow > 2 ? (probeRows[0] ?? []) : [];
+    const firstWrittenRowFormulas = startRow > 2 ? (probeRows[1] ?? []) : (probeRows[0] ?? []);
+
+    const prevSpans = startRow > 2 ? findFormulaGapSpansFromRow(prevRowFormulas, args.writableColumns) : [];
+    const useFirstWrittenAsTemplate = prevSpans.length === 0 && endRow > startRow;
+    const activeSpans = useFirstWrittenAsTemplate
+      ? findFormulaGapSpansFromRow(firstWrittenRowFormulas, args.writableColumns)
+      : prevSpans;
+    const sourceRowZero = useFirstWrittenAsTemplate ? startRow - 1 : startRow - 2;
+    const destStartRowZero = sourceRowZero + 1;
+
+    for (const span of activeSpans) {
       formulaSpansCopied += 1;
       batchRequests.push({
         copyPaste: {
           source: {
             sheetId: args.sheetId,
-            startRowIndex: startRow - 2,
-            endRowIndex: startRow - 1,
+            startRowIndex: sourceRowZero,
+            endRowIndex: sourceRowZero + 1,
             startColumnIndex: span.startColIndex,
             endColumnIndex: span.endColIndex + 1,
           },
           destination: {
             sheetId: args.sheetId,
-            startRowIndex: startRow - 1,
+            startRowIndex: destStartRowZero,
             endRowIndex: endRow,
             startColumnIndex: span.startColIndex,
             endColumnIndex: span.endColIndex + 1,
@@ -156,16 +167,22 @@ async function syncPostWriteSheetState(params: {
   let footerFormulasExpanded = 0;
   if (args.insertBeforeRow && endRow >= args.insertBeforeRow) {
     const shiftedFooterRow = startRow + rawMatrix.length;
-    const footerFormulas = await readRowFormulas(args.spreadsheetId, args.sheetName, shiftedFooterRow, config);
-    const updates = computeExpandedFooterUpdates(footerFormulas, startRow, endRow);
-    if (updates.length > 0) {
-      const quotedTab = quoteA1SheetName(args.sheetName);
-      const footerSlices: BatchRangeSlice[] = updates.map((u) => ({
-        range: `${quotedTab}!${u.columnLetter}${shiftedFooterRow}`,
-        values: [[u.formula]],
-      }));
+    const footerRows = await readRowsFormulas(args.spreadsheetId, args.sheetName, shiftedFooterRow, shiftedFooterRow + 4, config);
+    const quotedTab = quoteA1SheetName(args.sheetName);
+    const footerSlices: BatchRangeSlice[] = [];
+    for (let offset = 0; offset < footerRows.length; offset++) {
+      const targetRow = shiftedFooterRow + offset;
+      const updates = computeExpandedFooterUpdates(footerRows[offset] ?? [], startRow, endRow);
+      for (const u of updates) {
+        footerSlices.push({
+          range: `${quotedTab}!${u.columnLetter}${targetRow}`,
+          values: [[u.formula]],
+        });
+      }
+    }
+    if (footerSlices.length > 0) {
       await batchUpdateRanges(args.spreadsheetId, footerSlices, "USER_ENTERED", config);
-      footerFormulasExpanded = updates.length;
+      footerFormulasExpanded = footerSlices.length;
     }
   }
 

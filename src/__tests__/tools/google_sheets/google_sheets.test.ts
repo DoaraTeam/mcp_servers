@@ -6,7 +6,7 @@ const mockSheetsFetch = vi.hoisted(() => vi.fn());
 const mockFetchSheetOverviewGrid = vi.hoisted(() => vi.fn());
 const mockInsertRowsBeforeIndex = vi.hoisted(() => vi.fn());
 const mockBatchUpdateRanges = vi.hoisted(() => vi.fn());
-const mockReadRowFormulas = vi.hoisted(() => vi.fn());
+const mockReadRowsFormulas = vi.hoisted(() => vi.fn());
 const mockApplyPostWriteRequests = vi.hoisted(() => vi.fn());
 const mockReadTurnJsonFile = vi.hoisted(() => vi.fn());
 
@@ -19,7 +19,7 @@ vi.mock("@/tools/google_sheets/utils/google-sheets-client.js", () => ({
   fetchSheetOverviewGrid: mockFetchSheetOverviewGrid,
   insertRowsBeforeIndex: mockInsertRowsBeforeIndex,
   batchUpdateRanges: mockBatchUpdateRanges,
-  readRowFormulas: mockReadRowFormulas,
+  readRowsFormulas: mockReadRowsFormulas,
   applyPostWriteRequests: mockApplyPostWriteRequests,
 }));
 
@@ -53,7 +53,7 @@ const EXTRA = { authInfo: { extra: { ownerId: "user-1" } } };
 beforeEach(() => {
   vi.clearAllMocks();
   mockGetAuthContextByProvider.mockResolvedValue({ access_token: "at-abc" });
-  mockReadRowFormulas.mockResolvedValue([]);
+  mockReadRowsFormulas.mockResolvedValue([]);
   mockApplyPostWriteRequests.mockResolvedValue(undefined);
 });
 
@@ -340,10 +340,15 @@ describe("get_sheet_structure & batch_update_values", () => {
       totalUpdatedColumns: 3,
       totalUpdatedCells: 6,
     });
-    // Call 1: template row (row 6); Call 2: shifted footer row (row 9)
-    mockReadRowFormulas
-      .mockResolvedValueOnce(["2026-11-30", "0901000000", 2, "=C6*100", "=D6*0.1"])
-      .mockResolvedValueOnce(["", "", "=SUM(C6)", "=SUM(D6)", "=SUM(E6)"]);
+    // Call 1: probe rows 6..7; Call 2: shifted footer block 9..13
+    mockReadRowsFormulas
+      .mockResolvedValueOnce([
+        ["2026-11-30", "0901000000", 2, "=C6*100", "=D6*0.1"],
+        [],
+      ])
+      .mockResolvedValueOnce([
+        ["", "", "=SUM(C6)", "=SUM(D6)", "=SUM(E6)"],
+      ]);
 
     const { tools } = registerAndCapture();
     const res = await tools.get("batch_update_values")!(
@@ -416,6 +421,91 @@ describe("get_sheet_structure & batch_update_values", () => {
     const body = JSON.parse(res.content[0].text);
     expect(body.formulaSpansCopied).toBe(1);
     expect(body.dateColumnsFormatted).toBe(1);
+    expect(body.footerFormulasExpanded).toBe(3);
+  });
+
+  it("copies formulas from startRow itself when empty template has no prior data row, and expands multi-tier footers", async () => {
+    mockReadTurnJsonFile.mockResolvedValue([
+      ["1234567890123456", 10],
+      ["9876543210987654", 20],
+    ]);
+    mockInsertRowsBeforeIndex.mockResolvedValue(undefined);
+    mockBatchUpdateRanges.mockResolvedValue({
+      spreadsheetId: "ss-1",
+      totalUpdatedRows: 2,
+      totalUpdatedColumns: 2,
+      totalUpdatedCells: 4,
+    });
+    // Row 2 is header (no formulas), Row 3 is first written row (holds template formulas)
+    mockReadRowsFormulas
+      .mockResolvedValueOnce([
+        ["Account", "Amount", "Fee"],
+        ["1234567890123456", 10, "=B3*0.05"],
+      ])
+      // Shifted footer rows starting at row 5 (multi-tier summary)
+      .mockResolvedValueOnce([
+        ["Cộng", "=SUM(B2:B2)", "=SUM(C2:C2)"],
+        ["Thuế", "=B5*0.1", "=SUM(C2:C2)"],
+      ]);
+
+    const { tools } = registerAndCapture();
+    const res = await tools.get("batch_update_values")!(
+      {
+        spreadsheetId: "ss-1",
+        sheetName: "EmptyTemplate",
+        sheetId: 9,
+        startRow: 3,
+        insertBeforeRow: 3,
+        payloadFilePath: "accounts.json",
+        turnId: "turn-empty-tpl",
+        writableColumns: ["A", "B"],
+      },
+      EXTRA,
+    );
+
+    expect(mockBatchUpdateRanges).toHaveBeenNthCalledWith(
+      1,
+      "ss-1",
+      [
+        {
+          range: "'EmptyTemplate'!A3:B4",
+          values: [
+            ["'1234567890123456", 10],
+            ["'9876543210987654", 20],
+          ],
+        },
+      ],
+      "USER_ENTERED",
+      { access_token: "at-abc" },
+    );
+    expect(mockApplyPostWriteRequests).toHaveBeenCalledWith(
+      "ss-1",
+      [
+        {
+          copyPaste: {
+            source: { sheetId: 9, startRowIndex: 2, endRowIndex: 3, startColumnIndex: 2, endColumnIndex: 3 },
+            destination: { sheetId: 9, startRowIndex: 3, endRowIndex: 4, startColumnIndex: 2, endColumnIndex: 3 },
+            pasteType: "PASTE_FORMULA",
+            pasteOrientation: "NORMAL",
+          },
+        },
+      ],
+      { access_token: "at-abc" },
+    );
+    expect(mockBatchUpdateRanges).toHaveBeenNthCalledWith(
+      2,
+      "ss-1",
+      [
+        { range: "'EmptyTemplate'!B5", values: [["=SUM(B2:B4)"]] },
+        { range: "'EmptyTemplate'!C5", values: [["=SUM(C2:C4)"]] },
+        { range: "'EmptyTemplate'!C6", values: [["=SUM(C2:C4)"]] },
+      ],
+      "USER_ENTERED",
+      { access_token: "at-abc" },
+    );
+
+    const body = JSON.parse(res.content[0].text);
+    expect(body.formulaSpansCopied).toBe(1);
     expect(body.footerFormulasExpanded).toBe(3);
   });
 });

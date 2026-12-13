@@ -1,4 +1,7 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterEach, describe, it, expect, vi, beforeEach } from "vitest";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 const mockGetAuthContextByProvider = vi.hoisted(() => vi.fn());
@@ -39,10 +42,23 @@ function registerAndCapture() {
 }
 
 const EXTRA = { authInfo: { extra: { ownerId: "user-1" } } };
+let tmpArtifactsDir = "";
+const prevArtifactsDir = process.env.ARTIFACTS_DIR;
 
 beforeEach(() => {
   vi.clearAllMocks();
   mockGetAuthContextByProvider.mockResolvedValue({ access_token: "at-abc" });
+  tmpArtifactsDir = fs.mkdtempSync(path.join(os.tmpdir(), "mcp-mail-test-"));
+  process.env.ARTIFACTS_DIR = tmpArtifactsDir;
+});
+
+afterEach(() => {
+  if (prevArtifactsDir === undefined) delete process.env.ARTIFACTS_DIR;
+  else process.env.ARTIFACTS_DIR = prevArtifactsDir;
+  if (tmpArtifactsDir) {
+    fs.rmSync(tmpArtifactsDir, { recursive: true, force: true });
+    tmpArtifactsDir = "";
+  }
 });
 
 describe("list_emails", () => {
@@ -199,7 +215,7 @@ describe("risk annotations (Giai đoạn 3 — Risk Gate đọc field này để
   it("marks read-only tools with readOnlyHint: true", () => {
     const { configs } = registerAndCapture();
 
-    for (const name of ["list_emails", "read_email"]) {
+    for (const name of ["list_emails", "read_email", "download_email_attachment_to_artifacts"]) {
       expect(configs.get(name)?.annotations).toEqual({ readOnlyHint: true });
     }
   });
@@ -208,5 +224,102 @@ describe("risk annotations (Giai đoạn 3 — Risk Gate đọc field này để
     const { configs } = registerAndCapture();
 
     expect(configs.get("send_email")?.annotations).toEqual({ readOnlyHint: false, destructiveHint: true });
+  });
+});
+
+describe("email attachment metadata & download_email_attachment_to_artifacts (AC-17)", () => {
+  it("read_email appends attachment metadata and download_email_attachment_to_artifacts saves decoded binary bytes", async () => {
+    const binaryBytes = Buffer.from([0x50, 0x4b, 0x03, 0x04, 0x14, 0x00, 0xff, 0xaa]);
+    const b64url = binaryBytes
+      .toString("base64")
+      .replace(/\+/g, "-")
+      .replace(/\//g, "_")
+      .replace(/=+$/, "");
+
+    mockGmailFetch.mockResolvedValueOnce({
+      id: "msg-att-1",
+      payload: {
+        headers: [{ name: "Subject", value: "Báo cáo T12" }],
+        parts: [
+          {
+            mimeType: "text/plain",
+            body: { data: encodeBase64Url("Đính kèm file Excel") },
+          },
+          {
+            filename: "orders_t12.xlsx",
+            mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            body: { attachmentId: "att-101", size: binaryBytes.length },
+          },
+        ],
+      },
+    });
+
+    const { tools } = registerAndCapture();
+    const readText = await tools.get("read_email")!({ messageId: "msg-att-1" }, EXTRA);
+    expect(readText.content[0].text).toContain("Attachments:");
+    expect(readText.content[0].text).toContain('attachmentId="att-101"');
+
+    mockGmailFetch
+      .mockResolvedValueOnce({
+        id: "msg-att-1",
+        payload: {
+          parts: [
+            {
+              filename: "orders_t12.xlsx",
+              mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+              body: { attachmentId: "att-101", size: binaryBytes.length },
+            },
+          ],
+        },
+      })
+      .mockResolvedValueOnce({ size: binaryBytes.length, data: b64url });
+
+    const dlRes = await tools.get("download_email_attachment_to_artifacts")!(
+      { messageId: "msg-att-1", turnId: "turn-mail-1" },
+      EXTRA,
+    );
+    const meta = JSON.parse(dlRes.content[0].text);
+    expect(meta).toEqual({
+      status: "saved_to_artifacts",
+      turnId: "turn-mail-1",
+      messageId: "msg-att-1",
+      attachmentId: "att-101",
+      filename: "orders_t12.xlsx",
+      containerPath: "/tmp/artifacts/turn-mail-1/orders_t12.xlsx",
+      byteSize: binaryBytes.length,
+      mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    });
+    expect(
+      fs.readFileSync(path.join(tmpArtifactsDir, "turn-mail-1", "orders_t12.xlsx")),
+    ).toEqual(binaryBytes);
+  });
+
+  it("rejects >10MB attachments and traversal turnId cleanly", async () => {
+    mockGmailFetch.mockResolvedValueOnce({
+      id: "msg-big",
+      payload: {
+        parts: [
+          {
+            filename: "huge.xlsx",
+            mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            body: { attachmentId: "att-big", size: 11 * 1024 * 1024 },
+          },
+        ],
+      },
+    });
+
+    const { tools } = registerAndCapture();
+    const bigRes = await tools.get("download_email_attachment_to_artifacts")!(
+      { messageId: "msg-big", attachmentId: "att-big", turnId: "turn-mail-2" },
+      EXTRA,
+    );
+    expect(bigRes.isError).toBe(true);
+    expect(bigRes.content[0].text).toContain("10MB");
+
+    const traversalRes = await tools.get("download_email_attachment_to_artifacts")!(
+      { messageId: "msg-big", attachmentId: "att-big", turnId: "../escape" },
+      EXTRA,
+    );
+    expect(traversalRes.isError).toBe(true);
   });
 });

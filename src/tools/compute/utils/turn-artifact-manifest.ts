@@ -1,17 +1,20 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { ensureTurnDir } from "@/core/turn-artifacts.js";
+import { inspectXlsxArtifact } from "@/tools/compute/utils/xlsx-manifest-inspector.js";
 
-export type ArtifactKind = "csv" | "json" | "text" | "binary";
+export type ArtifactKind = "csv" | "tsv" | "xlsx" | "json" | "text" | "binary";
 
 export interface TurnArtifactManifestItem {
   filename: string;
   containerPath: string;
   sizeBytes: number;
   kind: ArtifactKind;
+  sheetNames?: string[];
   rowCount?: number;
   columns?: string[];
   preview?: unknown[];
+  parseWarning?: string;
 }
 
 const MAX_MANIFEST_FILES = 15;
@@ -25,12 +28,20 @@ const IGNORED_FILES = new Set(["run_transform.py"]);
 function classifyArtifactKind(filename: string): ArtifactKind {
   const ext = path.extname(filename).toLowerCase();
   if (ext === ".csv") return "csv";
+  if (ext === ".tsv") return "tsv";
+  if (ext === ".xlsx") return "xlsx";
   if (ext === ".json") return "json";
   if (ext === ".txt" || ext === ".md" || ext === ".log") return "text";
   return "binary";
 }
 
-function splitCsvHeaderLine(line: string): string[] {
+function splitDelimitedLine(line: string, delimiter: string): string[] {
+  if (delimiter === "\t") {
+    return line
+      .split("\t")
+      .map((cell) => cell.trim())
+      .filter(Boolean);
+  }
   const cols: string[] = [];
   let current = "";
   let inQuotes = false;
@@ -45,7 +56,7 @@ function splitCsvHeaderLine(line: string): string[] {
       }
       continue;
     }
-    if (ch === "," && !inQuotes) {
+    if (ch === delimiter && !inQuotes) {
       cols.push(current.trim());
       current = "";
       continue;
@@ -56,10 +67,10 @@ function splitCsvHeaderLine(line: string): string[] {
   return cols.filter(Boolean);
 }
 
-async function inspectCsvOrText(
+async function inspectDelimitedOrText(
   fullPath: string,
   sizeBytes: number,
-  isCsv: boolean,
+  delimiter?: "," | "\t",
 ): Promise<Pick<TurnArtifactManifestItem, "rowCount" | "columns" | "preview">> {
   if (sizeBytes > MAX_INSPECT_BYTES) return {};
   const raw = await fs.promises.readFile(fullPath, "utf8").catch(() => null);
@@ -68,19 +79,19 @@ async function inspectCsvOrText(
   const lines = raw.split(/\r?\n/).filter((l) => l.trim().length > 0);
   if (lines.length === 0) return { rowCount: 0, preview: [] };
 
-  const previewCap =
-    sizeBytes <= SMALL_TEXT_FULL_PREVIEW_BYTES
-      ? SMALL_FILE_PREVIEW_ITEMS
-      : DEFAULT_PREVIEW_ITEMS;
+  let previewCap = DEFAULT_PREVIEW_ITEMS;
+  if (sizeBytes <= SMALL_TEXT_FULL_PREVIEW_BYTES) {
+    previewCap = SMALL_FILE_PREVIEW_ITEMS;
+  }
 
-  if (!isCsv) {
+  if (!delimiter) {
     return {
       rowCount: lines.length,
       preview: lines.slice(0, previewCap).map((l) => l.slice(0, MAX_LINE_PREVIEW_CHARS)),
     };
   }
 
-  const columns = splitCsvHeaderLine(lines[0]!);
+  const columns = splitDelimitedLine(lines[0]!, delimiter);
   const dataLines = lines.slice(1);
   return {
     rowCount: dataLines.length,
@@ -141,8 +152,15 @@ async function buildManifestItem(
     kind,
   };
 
-  if (kind === "csv" || kind === "text") {
-    const details = await inspectCsvOrText(fullPath, stat.size, kind === "csv");
+  if (kind === "csv" || kind === "tsv" || kind === "text") {
+    let delimiter: "," | "\t" | undefined;
+    if (kind === "csv") delimiter = ",";
+    if (kind === "tsv") delimiter = "\t";
+    const details = await inspectDelimitedOrText(fullPath, stat.size, delimiter);
+    return { ...base, ...details };
+  }
+  if (kind === "xlsx") {
+    const details = await inspectXlsxArtifact(fullPath, stat.size);
     return { ...base, ...details };
   }
   if (kind === "json") {

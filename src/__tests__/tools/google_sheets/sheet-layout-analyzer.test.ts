@@ -209,12 +209,12 @@ describe("sheet-layout-analyzer", () => {
     expect(result.totalSummaryRows).toEqual([{ rowIndex: 3, label: "TỔNG CỘNG", hasFormula: true }]);
   });
 
-  it("prefixes leading-zero numeric strings for USER_ENTERED without mutating numbers, decimals, or dates", () => {
+  it("prefixes leading-zero and 15+ digit numeric strings for USER_ENTERED without mutating numbers, decimals, or dates", () => {
     const raw = [
-      ["0826441582", "00123", "0", "0.5", "2026-12-06", 199000],
+      ["0826441582", "00123", "1234567890123456", "0", "0.5", "2026-12-06", 199000],
     ];
     expect(normalizeMatrixForUserEntered(raw, "USER_ENTERED")).toEqual([
-      ["'0826441582", "'00123", "0", "0.5", "2026-12-06", 199000],
+      ["'0826441582", "'00123", "'1234567890123456", "0", "0.5", "2026-12-06", 199000],
     ]);
     expect(normalizeMatrixForUserEntered(raw, "RAW")).toEqual(raw);
   });
@@ -242,5 +242,35 @@ describe("sheet-layout-analyzer", () => {
       { columnLetter: "I", formula: "=SUM(I6:I2428)" },
       { columnLetter: "K", formula: "=SUBTOTAL(9, K6:K2428)" },
     ]);
+  });
+
+  it("recognizes multi-tier Vietnamese footer labels like Cộng tiền hàng and Tổng thanh toán", () => {
+    const sheet: SheetMetadataEntry = {
+      properties: { sheetId: 3, title: "MultiFooter", index: 0, gridProperties: { rowCount: 10, columnCount: 2 } },
+      data: [
+        {
+          startRow: 0,
+          startColumn: 0,
+          rowData: [
+            { values: [{ formattedValue: "Item" }, { formattedValue: "Amount" }] },
+            { values: [{ formattedValue: "SP-1" }, { userEnteredValue: { numberValue: 100 } }] },
+            { values: [{ formattedValue: "Cộng tiền hàng" }, { userEnteredValue: { formulaValue: "=SUM(B2:B2)" } }] },
+            { values: [{ formattedValue: "Thuế GTGT 10%" }, { userEnteredValue: { formulaValue: "=B3*0.1" } }] },
+            { values: [{ formattedValue: "Tổng thanh toán" }, { userEnteredValue: { formulaValue: "=B3+B4" } }] },
+          ],
+        },
+      ],
+    };
+    const result = analyzeSheetLayout({
+      spreadsheetId: "ss-4",
+      overview: { properties: { title: "WB" }, sheets: [sheet] },
+      targetSheet: sheet,
+    });
+    expect(result.totalSummaryRows.map((r) => r.label)).toEqual([
+      "Cộng tiền hàng",
+      "Thuế GTGT 10%",
+      "Tổng thanh toán",
+    ]);
+    expect(result.firstEmptyRowIndex).toBe(3);
   });
 });

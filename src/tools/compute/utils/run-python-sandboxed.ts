@@ -36,6 +36,7 @@ export interface PythonSandboxOptions {
 const MAX_OUTPUT_CHARS = 20_000;
 const DEFAULT_TIMEOUT_MS = 10_000;
 const MAX_TIMEOUT_MS = 30_000;
+const PTC_DEFAULT_TIMEOUT_MS = 45_000;
 const PTC_MAX_TIMEOUT_MS = 60_000;
 const DEFAULT_SANDBOX_IMAGE = "mcp-python-sandbox:3.11";
 const SANDBOX_MEMORY_LIMIT = "512m";
@@ -70,6 +71,8 @@ function buildDockerArgs(
       "-i",
       "-e",
       `PTC_IPC_NONCE=${ipcNonce}`,
+      "-e",
+      `PTC_TURN_ID=${safeTurnId}`,
       "-v",
       `${hostMountPath}:/tmp/artifacts/${safeTurnId}:rw`,
       image,
@@ -84,6 +87,8 @@ function buildDockerArgs(
     const hostMountPath = resolveTurnHostMountPath(safeTurnId);
     return [
       ...baseArgs,
+      "-e",
+      `PTC_TURN_ID=${safeTurnId}`,
       "-v",
       `${hostMountPath}:/tmp/artifacts/${safeTurnId}:rw`,
       image,
@@ -181,8 +186,9 @@ export async function runPythonSandboxed(
   options?: PythonSandboxOptions,
 ): Promise<PythonRunResult> {
   const useIpc = Boolean(options?.enableIpc && options?.turnId && options?.onIpcCall);
+  const defaultTimeout = useIpc ? PTC_DEFAULT_TIMEOUT_MS : DEFAULT_TIMEOUT_MS;
   const timeoutCeiling = useIpc ? PTC_MAX_TIMEOUT_MS : MAX_TIMEOUT_MS;
-  const effectiveTimeout = Math.min(timeoutMs ?? DEFAULT_TIMEOUT_MS, timeoutCeiling);
+  const effectiveTimeout = Math.min(timeoutMs ?? defaultTimeout, timeoutCeiling);
   const image = resolveSandboxImage(options?.image);
   const turnId = options?.turnId?.trim() || undefined;
   const ipcNonce = useIpc ? randomBytes(16).toString("hex") : undefined;

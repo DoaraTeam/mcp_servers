@@ -10,7 +10,11 @@ import {
   uploadTextFile,
   type GoogleDriveConnectionConfig,
 } from "@/tools/google_drive/utils/google-drive-client.js";
-import { resolveSafeTurnFilePath, sanitizeTurnId } from "@/core/turn-artifacts.js";
+import {
+  resolveSafeTurnFilePath,
+  sanitizeArtifactFilename,
+  sanitizeTurnId,
+} from "@/core/turn-artifacts.js";
 import { ValidationError, withErrorHandling } from "@/core/errors.js";
 import { withAuthContext } from "@/core/with-auth-context.js";
 
@@ -20,14 +24,6 @@ const GOOGLE_SHEETS_MIME = "application/vnd.google-apps.spreadsheet";
 const XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 // Giới hạn để tránh tràn context LLM — file lớn hơn chỉ trả metadata + link.
 const MAX_CONTENT_CHARS = 100_000;
-
-function sanitizeDownloadFilename(name: string): string {
-  const base = path.basename(name).replace(/[^a-zA-Z0-9._-]/g, "_");
-  if (!base || base === "." || base === "..") {
-    throw new ValidationError(`Tên file không hợp lệ: "${name}"`);
-  }
-  return base;
-}
 
 interface DriveFile {
   id: string;
@@ -174,7 +170,7 @@ export function registerGoogleDriveTools(server: McpServer) {
           const isGoogleSheet = meta.mimeType === GOOGLE_SHEETS_MIME;
           const downloadPath = isGoogleSheet ? `/files/${fileId}/export?mimeType=${encodeURIComponent(XLSX_MIME)}` : `/files/${fileId}?alt=media`;
           const rawDefaultName = isGoogleSheet && !meta.name.endsWith(".xlsx") ? `${meta.name}.xlsx` : meta.name;
-          const safeName = sanitizeDownloadFilename(filename?.trim() || rawDefaultName);
+          const safeName = sanitizeArtifactFilename(filename?.trim() || rawDefaultName);
           const targetPath = resolveSafeTurnFilePath(safeTurnId, safeName);
           const buffer = await driveFetchBuffer(downloadPath, config);
           await fs.promises.writeFile(targetPath, buffer);
@@ -221,7 +217,7 @@ export function registerGoogleDriveTools(server: McpServer) {
         ) => {
           const localPath = resolveSafeTurnFilePath(args.turnId, args.filePath);
           const buffer = await fs.promises.readFile(localPath);
-          const targetName = sanitizeDownloadFilename(args.driveFileName?.trim() || path.basename(localPath));
+          const targetName = sanitizeArtifactFilename(args.driveFileName?.trim() || path.basename(localPath));
           const inferredMime =
             args.mimeType?.trim() ||
             (targetName.endsWith(".xlsx") ? XLSX_MIME : targetName.endsWith(".csv") ? "text/csv" : "application/octet-stream");

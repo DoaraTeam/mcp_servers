@@ -182,19 +182,32 @@ export async function batchUpdateRanges(
   });
 }
 
+export async function readRowsFormulas(
+  spreadsheetId: string,
+  sheetName: string,
+  startRowOneBased: number,
+  endRowOneBased: number,
+  config: GoogleSheetsConnectionConfig | undefined,
+): Promise<CellMatrixValue[][]> {
+  const safeStart = Math.max(1, startRowOneBased);
+  const safeEnd = Math.max(safeStart, endRowOneBased);
+  const quotedTab = quoteA1SheetName(sheetName);
+  const range = `${quotedTab}!A${safeStart}:${OVERVIEW_SCAN_END_COL}${safeEnd}`;
+  const res = await sheetsFetch<ValuesResponsePayload>(
+    `/${spreadsheetId}/values/${encodeURIComponent(range)}?valueRenderOption=FORMULA`,
+    config,
+  );
+  return res.values ?? [];
+}
+
 export async function readRowFormulas(
   spreadsheetId: string,
   sheetName: string,
   rowOneBased: number,
   config: GoogleSheetsConnectionConfig | undefined,
 ): Promise<CellMatrixValue[]> {
-  const quotedTab = quoteA1SheetName(sheetName);
-  const range = `${quotedTab}!A${rowOneBased}:${OVERVIEW_SCAN_END_COL}${rowOneBased}`;
-  const res = await sheetsFetch<ValuesResponsePayload>(
-    `/${spreadsheetId}/values/${encodeURIComponent(range)}?valueRenderOption=FORMULA`,
-    config,
-  );
-  return res.values?.[0] ?? [];
+  const rows = await readRowsFormulas(spreadsheetId, sheetName, rowOneBased, rowOneBased, config);
+  return rows[0] ?? [];
 }
 
 export async function applyPostWriteRequests(

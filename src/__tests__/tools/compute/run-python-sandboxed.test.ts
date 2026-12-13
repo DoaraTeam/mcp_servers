@@ -2,6 +2,7 @@ import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import * as zlib from "node:zlib";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mockSpawn = vi.hoisted(() => vi.fn());
@@ -72,6 +73,8 @@ describe("runPythonSandboxed (Docker production sandbox)", () => {
       "/tmp:rw,noexec,nosuid,size=64m",
       "--cpus=1.0",
       "--memory=512m",
+      "-e",
+      "PTC_TURN_ID=turn-99",
       "-v",
       `${path.join("/host/artifacts", "turn-99")}:/tmp/artifacts/turn-99:rw`,
       "mcp-python-sandbox:3.11",
@@ -215,5 +218,99 @@ describe("runPythonSandboxed (Docker production sandbox)", () => {
     const [, spawnArgs] = mockSpawn.mock.calls[0]!;
     expect(spawnArgs).toContain("--network=none");
     expect(spawnArgs).toContain("/opt/sandbox_sdk/_ptc_runner.py");
+    expect(spawnArgs).toContain("PTC_TURN_ID=turn-ipc-1");
+  });
+
+  it("uses 45s default timeout when enableIpc=true and inspects .xlsx/.tsv output artifacts", async () => {
+    const setTimeoutSpy = vi.spyOn(globalThis, "setTimeout");
+    const ipcChild = createFakeChild();
+    mockSpawn.mockImplementationOnce(() => {
+      setImmediate(() => {
+        ipcChild.emit("close", 0);
+      });
+      return ipcChild;
+    });
+
+    await runPythonSandboxed("print('ok')", undefined, {
+      turnId: "turn-timeout-ipc",
+      enableIpc: true,
+      onIpcCall: vi.fn(async (req) => ({ id: req.id, ok: true, text: "{}" })),
+    });
+    expect(setTimeoutSpy.mock.calls.some((call) => call[1] === 45_000)).toBe(true);
+    setTimeoutSpy.mockRestore();
+
+    const turnDir = path.join(tmpBase, "turn-xlsx-tsv");
+    fs.mkdirSync(turnDir, { recursive: true });
+    fs.writeFileSync(path.join(turnDir, "metrics.tsv"), "sku\tqty\nA1\t10\n", "utf8");
+
+    const entries: Record<string, string> = {
+      "xl/workbook.xml": '<workbook><sheets><sheet name="Summary" sheetId="1"/></sheets></workbook>',
+      "xl/sharedStrings.xml": "<sst><si><t>code</t></si><si><t>total</t></si></sst>",
+      "xl/worksheets/sheet1.xml":
+        '<worksheet><sheetData><row r="1"><c t="s"><v>0</v></c><c t="s"><v>1</v></c></row><row r="2"><c t="inlineStr"><is><t>ORD-9</t></is></c><c><v>99</v></c></row></sheetData></worksheet>',
+    };
+    const localChunks: Buffer[] = [];
+    const cdChunks: Buffer[] = [];
+    let offset = 0;
+    for (const [name, content] of Object.entries(entries)) {
+      const nameBuf = Buffer.from(name, "utf8");
+      const rawBuf = Buffer.from(content, "utf8");
+      const comp = zlib.deflateRawSync(rawBuf);
+      const lh = Buffer.alloc(30 + nameBuf.length);
+      lh.writeUInt32LE(0x04034b50, 0);
+      lh.writeUInt16LE(8, 8);
+      lh.writeUInt32LE(comp.length, 18);
+      lh.writeUInt32LE(rawBuf.length, 22);
+      lh.writeUInt16LE(nameBuf.length, 26);
+      nameBuf.copy(lh, 30);
+      const cd = Buffer.alloc(46 + nameBuf.length);
+      cd.writeUInt32LE(0x02014b50, 0);
+      cd.writeUInt16LE(8, 10);
+      cd.writeUInt32LE(comp.length, 20);
+      cd.writeUInt32LE(rawBuf.length, 24);
+      cd.writeUInt16LE(nameBuf.length, 28);
+      cd.writeUInt32LE(offset, 42);
+      nameBuf.copy(cd, 46);
+      localChunks.push(lh, comp);
+      cdChunks.push(cd);
+      offset += lh.length + comp.length;
+    }
+    const cdBuf = Buffer.concat(cdChunks);
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0);
+    eocd.writeUInt16LE(3, 8);
+    eocd.writeUInt16LE(3, 10);
+    eocd.writeUInt32LE(cdBuf.length, 12);
+    eocd.writeUInt32LE(offset, 16);
+    fs.writeFileSync(path.join(turnDir, "report.xlsx"), Buffer.concat([...localChunks, cdBuf, eocd]));
+
+    const xlsxChild = createFakeChild();
+    mockSpawn.mockImplementationOnce(() => {
+      setImmediate(() => xlsxChild.emit("close", 0));
+      return xlsxChild;
+    });
+
+    const out = await runPythonSandboxed("print('DONE')", 5000, { turnId: "turn-xlsx-tsv" });
+    expect(out.artifacts).toEqual([
+      {
+        filename: "metrics.tsv",
+        containerPath: "/tmp/artifacts/turn-xlsx-tsv/metrics.tsv",
+        sizeBytes: expect.any(Number),
+        kind: "tsv",
+        rowCount: 1,
+        columns: ["sku", "qty"],
+        preview: ["A1\t10"],
+      },
+      {
+        filename: "report.xlsx",
+        containerPath: "/tmp/artifacts/turn-xlsx-tsv/report.xlsx",
+        sizeBytes: expect.any(Number),
+        kind: "xlsx",
+        sheetNames: ["Summary"],
+        rowCount: 1,
+        columns: ["code", "total"],
+        preview: [["ORD-9", "99"]],
+      },
+    ]);
   });
 });

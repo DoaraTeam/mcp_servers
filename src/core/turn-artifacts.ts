@@ -21,6 +21,14 @@ export function sanitizeTurnId(turnId: string): string {
   return trimmed;
 }
 
+export function sanitizeArtifactFilename(name: string): string {
+  const base = path.basename(name).replace(/[^a-zA-Z0-9._-]/g, "_");
+  if (!base || base === "." || base === "..") {
+    throw new ValidationError(`Tên file không hợp lệ: "${name}"`);
+  }
+  return base;
+}
+
 /**
  * Host path passed to `docker run -v` when mounting a turn directory into Python sandbox.
  * Supports ARTIFACTS_HOST_DIR override when mcp_server itself runs inside a container.

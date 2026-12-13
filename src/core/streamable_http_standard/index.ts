@@ -8,6 +8,17 @@ import { createLogger } from "@/core/logger.js";
 
 const log = createLogger({ module: "transport" });
 
+function parseAllowedProvidersHeader(
+  rawHeader: string | string[] | undefined,
+): string[] | undefined {
+  if (rawHeader === undefined) return undefined;
+  const raw = Array.isArray(rawHeader) ? rawHeader.join(",") : rawHeader;
+  return raw
+    .split(",")
+    .map((item) => item.trim())
+    .filter((item) => item.length > 0);
+}
+
 // Chặn gọi /mcp trực tiếp từ ngoài (không qua slack-be) — bắt buộc có shared
 // secret + owner_id, gắn vào req.auth để tool handler lấy qua extra.authInfo.extra.ownerId.
 const verifyInternalCaller: RequestHandler = (req: Request & { auth?: AuthInfo }, res, next) => {
@@ -20,11 +31,20 @@ const verifyInternalCaller: RequestHandler = (req: Request & { auth?: AuthInfo }
   }
 
   const ownerId = req.headers["x-owner-id"];
+  const allowedProviders = parseAllowedProvidersHeader(req.headers["x-allowed-providers"]);
+  const extra: Record<string, unknown> = {};
+  if (typeof ownerId === "string") {
+    extra.ownerId = ownerId;
+  }
+  if (allowedProviders !== undefined) {
+    extra.allowedProviders = allowedProviders;
+  }
+
   req.auth = {
     token: String(apiKey),
     clientId: "slack-be",
     scopes: [],
-    extra: typeof ownerId === "string" ? { ownerId } : {},
+    extra,
   };
   next();
 };
@@ -142,7 +162,10 @@ export function createStreamableHttpApp(
   app.use((_req, res, next) => {
     res.header("Access-Control-Allow-Origin", "*");
     res.header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
-    res.header("Access-Control-Allow-Headers", "Content-Type, Accept, Mcp-Session-Id, X-Internal-Api-Key, X-Owner-Id");
+    res.header(
+      "Access-Control-Allow-Headers",
+      "Content-Type, Accept, Mcp-Session-Id, X-Internal-Api-Key, X-Owner-Id, X-Allowed-Providers",
+    );
     if (_req.method === "OPTIONS") { res.sendStatus(200); return; }
     next();
   });

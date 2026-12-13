@@ -44,10 +44,14 @@ export async function gmailFetch<T = unknown>(
   return (await res.json()) as T;
 }
 
-/** Gmail body/raw message dùng base64url (RFC 4648 §5), khác base64 thường. */
-export function decodeBase64Url(data: string): string {
+/** Gmail body/attachment dùng base64url (RFC 4648 §5) — giữ nguyên byte nhị phân qua Buffer. */
+export function decodeBase64UrlBuffer(data: string): Buffer {
   const normalized = data.replace(/-/g, "+").replace(/_/g, "/");
-  return Buffer.from(normalized, "base64").toString("utf-8");
+  return Buffer.from(normalized, "base64");
+}
+
+export function decodeBase64Url(data: string): string {
+  return decodeBase64UrlBuffer(data).toString("utf-8");
 }
 
 export function encodeBase64Url(data: string): string {

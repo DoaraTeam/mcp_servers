@@ -8,11 +8,12 @@ vi.mock("@/tools/compute/utils/run-python-sandboxed.js", () => ({
 }));
 
 import { registerComputeTools } from "@/tools/compute/compute.js";
+import type { ReadOnlyIpcDispatcher } from "@/tools/compute/utils/ptc-ipc-bridge.js";
 
 type ToolHandler = (args: unknown, extra: unknown) => Promise<{ content: { type: string; text: string }[]; isError?: boolean }>;
 type ToolConfig = { annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean } };
 
-function registerAndCapture() {
+function registerAndCapture(ipcDispatcher?: ReadOnlyIpcDispatcher) {
   const tools = new Map<string, ToolHandler>();
   const configs = new Map<string, ToolConfig>();
   const server = {
@@ -21,7 +22,7 @@ function registerAndCapture() {
       configs.set(name, config);
     },
   } as unknown as McpServer;
-  registerComputeTools(server);
+  registerComputeTools(server, ipcDispatcher);
   return { tools, configs };
 }
 
@@ -59,6 +60,46 @@ describe("run_python", () => {
 
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toContain("pattern bị chặn");
+  });
+
+  it("forwards ownerId and allowedProviders from authInfo.extra into ipcDispatcher when enableIpc=true", async () => {
+    const fakeExecutor = vi.fn();
+    const fakeDispatcher = {
+      createRunExecutor: vi.fn(() => fakeExecutor),
+    } as unknown as ReadOnlyIpcDispatcher;
+    mockRunPythonSandboxed.mockResolvedValue({
+      stdout: "IPC_OK\n",
+      stderr: "",
+      exitCode: 0,
+      timedOut: false,
+      ipcCallsExecuted: 1,
+    });
+
+    const { tools } = registerAndCapture(fakeDispatcher);
+    await tools.get("run_python")!(
+      { code: "print('IPC_OK')", turnId: "turn-ipc-2", enableIpc: true },
+      { authInfo: { extra: { ownerId: "user-7", allowedProviders: ["google_drive", "sql_server"] } } },
+    );
+
+    expect(fakeDispatcher.createRunExecutor).toHaveBeenCalledWith({
+      ownerId: "user-7",
+      turnId: "turn-ipc-2",
+      allowedProviders: ["google_drive", "sql_server"],
+    });
+    expect(mockRunPythonSandboxed).toHaveBeenCalledWith("print('IPC_OK')", undefined, {
+      turnId: "turn-ipc-2",
+      enableIpc: true,
+      onIpcCall: fakeExecutor,
+    });
+  });
+
+  it("rejects enableIpc=true without turnId cleanly", async () => {
+    const fakeDispatcher = { createRunExecutor: vi.fn() } as unknown as ReadOnlyIpcDispatcher;
+    const { tools } = registerAndCapture(fakeDispatcher);
+    const result = await tools.get("run_python")!({ code: "print(1)", enableIpc: true }, {});
+
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain("turnId");
   });
 });
 

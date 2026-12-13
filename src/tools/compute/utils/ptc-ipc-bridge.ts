@@ -27,7 +27,12 @@ interface ToolMetaEntry {
   annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
 }
 
-const MAX_IPC_CALLS_PER_RUN = 15;
+interface ReadOnlyHandlerEntry {
+  domain: string;
+  handler: RegisteredToolCallback;
+}
+
+const MAX_IPC_CALLS_PER_RUN = 20;
 const IPC_CALL_TIMEOUT_MS = 15_000;
 const MAX_INLINE_IPC_CHARS = 500_000;
 
@@ -37,7 +42,7 @@ const MAX_INLINE_IPC_CHARS = 500_000;
  * mà giữ nguyên `--network=none` + rào HITL ngoài sandbox.
  */
 export class ReadOnlyIpcDispatcher {
-  private readonly readOnlyHandlers = new Map<string, RegisteredToolCallback>();
+  private readonly readOnlyHandlers = new Map<string, ReadOnlyHandlerEntry>();
 
   constructor(domainRegistrars: Readonly<Record<string, (server: McpServer) => void>>) {
     for (const [domain, register] of Object.entries(domainRegistrars)) {
@@ -48,7 +53,7 @@ export class ReadOnlyIpcDispatcher {
             meta?.annotations?.readOnlyHint === true &&
             meta?.annotations?.destructiveHint !== true;
           if (isStrictReadOnly) {
-            this.readOnlyHandlers.set(`${domain}.${name}`, handler);
+            this.readOnlyHandlers.set(`${domain}.${name}`, { domain, handler });
           }
         },
         registerPrompt: () => {},
@@ -62,8 +67,16 @@ export class ReadOnlyIpcDispatcher {
     return Array.from(this.readOnlyHandlers.keys()).sort();
   }
 
-  createRunExecutor(params: { ownerId?: string; turnId?: string }): PtcIpcExecutor {
+  createRunExecutor(params: {
+    ownerId?: string;
+    turnId?: string;
+    allowedProviders?: readonly string[];
+  }): PtcIpcExecutor {
     let callCount = 0;
+    let allowedSet: ReadonlySet<string> | undefined;
+    if (params.allowedProviders !== undefined) {
+      allowedSet = new Set(params.allowedProviders);
+    }
 
     return async (req: PtcIpcRequest): Promise<PtcIpcResponse> => {
       callCount += 1;
@@ -75,8 +88,8 @@ export class ReadOnlyIpcDispatcher {
         };
       }
 
-      const handler = this.readOnlyHandlers.get(req.tool);
-      if (!handler) {
+      const entry = this.readOnlyHandlers.get(req.tool);
+      if (!entry) {
         return {
           id: req.id,
           ok: false,
@@ -84,15 +97,24 @@ export class ReadOnlyIpcDispatcher {
         };
       }
 
-      const extra = {
-        authInfo: {
-          extra: params.ownerId ? { ownerId: params.ownerId } : {},
-        },
-      };
+      if (allowedSet && !allowedSet.has(entry.domain)) {
+        return {
+          id: req.id,
+          ok: false,
+          error: `PTC_FORBIDDEN_PROVIDER: Provider "${entry.domain}" không nằm trong phạm vi allowedProviders của lượt chạy hiện tại.`,
+        };
+      }
+
+      const authExtra: Record<string, unknown> = {};
+      if (params.ownerId) authExtra.ownerId = params.ownerId;
+      if (params.allowedProviders !== undefined) {
+        authExtra.allowedProviders = [...params.allowedProviders];
+      }
+      const extra = { authInfo: { extra: authExtra } };
 
       try {
         const res = await Promise.race([
-          handler(req.args ?? {}, extra),
+          entry.handler(req.args ?? {}, extra),
           new Promise<never>((_, reject) =>
             setTimeout(() => reject(new Error(`IPC timeout sau ${IPC_CALL_TIMEOUT_MS}ms`)), IPC_CALL_TIMEOUT_MS),
           ),

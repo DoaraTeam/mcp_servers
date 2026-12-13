@@ -64,8 +64,54 @@ def sql_read_query(query: str) -> Any:
     return call_tool("sql_server.execute_read_only_query", {"query": query})
 
 
-def drive_download_to_turn(file_id: str, turn_id: str, filename: str | None = None) -> dict[str, Any]:
-    args: dict[str, Any] = {"fileId": file_id, "turnId": turn_id}
+def _resolve_turn_id(turn_id: str | None) -> str:
+    resolved = (turn_id or os.environ.get("PTC_TURN_ID", "")).strip()
+    if not resolved:
+        raise ValueError("Thiếu turn_id (và biến môi trường PTC_TURN_ID không được thiết lập).")
+    return resolved
+
+
+def drive_list_files(query: str | None = None, max_results: int = 20) -> list[dict[str, Any]]:
+    args: dict[str, Any] = {"maxResults": max_results}
+    if query:
+        args["query"] = query
+    return call_tool("google_drive.list_drive_files", args)
+
+
+def drive_download_to_turn(
+    file_id: str,
+    turn_id: str | None = None,
+    filename: str | None = None,
+) -> dict[str, Any]:
+    args: dict[str, Any] = {"fileId": file_id, "turnId": _resolve_turn_id(turn_id)}
     if filename:
         args["filename"] = filename
     return call_tool("google_drive.download_drive_file_to_artifacts", args)
+
+
+def gmail_list_emails(query: str | None = None, max_results: int = 10) -> list[dict[str, Any]]:
+    args: dict[str, Any] = {"maxResults": max_results}
+    if query:
+        args["query"] = query
+    return call_tool("google_mail.list_emails", args)
+
+
+def gmail_read_email(message_id: str) -> str:
+    return call_tool("google_mail.read_email", {"messageId": message_id})
+
+
+def gmail_download_attachment_to_turn(
+    message_id: str,
+    attachment_id: str | None = None,
+    turn_id: str | None = None,
+    filename: str | None = None,
+) -> dict[str, Any]:
+    args: dict[str, Any] = {
+        "messageId": message_id,
+        "turnId": _resolve_turn_id(turn_id),
+    }
+    if attachment_id:
+        args["attachmentId"] = attachment_id
+    if filename:
+        args["filename"] = filename
+    return call_tool("google_mail.download_email_attachment_to_artifacts", args)

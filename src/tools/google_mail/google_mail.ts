@@ -1,10 +1,23 @@
+import * as fs from "node:fs";
 import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { gmailFetch, decodeBase64Url, encodeBase64Url, type GoogleMailConnectionConfig } from "@/tools/google_mail/utils/google-mail-client.js";
-import { withErrorHandling } from "@/core/errors.js";
+import {
+  gmailFetch,
+  decodeBase64Url,
+  decodeBase64UrlBuffer,
+  encodeBase64Url,
+  type GoogleMailConnectionConfig,
+} from "@/tools/google_mail/utils/google-mail-client.js";
+import {
+  resolveSafeTurnFilePath,
+  sanitizeArtifactFilename,
+  sanitizeTurnId,
+} from "@/core/turn-artifacts.js";
+import { ValidationError, withErrorHandling } from "@/core/errors.js";
 import { withAuthContext } from "@/core/with-auth-context.js";
 
 const PROVIDER = "google_mail";
+const MAX_EMAIL_ATTACHMENT_BYTES = 10 * 1024 * 1024;
 
 interface GmailHeader {
   name: string;
@@ -12,10 +25,23 @@ interface GmailHeader {
 }
 
 interface GmailPart {
+  filename?: string;
   mimeType?: string;
   headers?: GmailHeader[];
-  body?: { data?: string; size?: number };
+  body?: { attachmentId?: string; data?: string; size?: number };
   parts?: GmailPart[];
+}
+
+interface GmailAttachmentMeta {
+  attachmentId: string;
+  filename: string;
+  mimeType: string;
+  size: number;
+}
+
+interface GmailAttachmentData {
+  size?: number;
+  data?: string;
 }
 
 interface GmailMessage {
@@ -75,6 +101,52 @@ function extractBody(part: GmailPart | undefined, preferredMimeType: string): st
 
 function extractPlainTextBody(part: GmailPart | undefined): string {
   return extractBody(part, "text/plain") || extractBody(part, "text/html");
+}
+
+function collectEmailAttachments(part: GmailPart | undefined): GmailAttachmentMeta[] {
+  if (!part) return [];
+  const items: GmailAttachmentMeta[] = [];
+  if (part.filename && part.body?.attachmentId) {
+    items.push({
+      attachmentId: part.body.attachmentId,
+      filename: part.filename,
+      mimeType: part.mimeType ?? "application/octet-stream",
+      size: part.body.size ?? 0,
+    });
+  }
+  for (const child of part.parts ?? []) {
+    items.push(...collectEmailAttachments(child));
+  }
+  return items;
+}
+
+function resolveTargetAttachment(
+  attachments: GmailAttachmentMeta[],
+  requestedId: string | undefined,
+  requestedFilename: string | undefined,
+): GmailAttachmentMeta {
+  if (attachments.length === 0) {
+    throw new ValidationError("Email này không có file đính kèm nào.");
+  }
+  if (requestedId) {
+    const byId = attachments.find((item) => item.attachmentId === requestedId);
+    if (!byId) {
+      throw new ValidationError(`Không tìm thấy attachmentId "${requestedId}" trong email.`);
+    }
+    return byId;
+  }
+  if (requestedFilename) {
+    const lowerTarget = requestedFilename.trim().toLowerCase();
+    const byName = attachments.find((item) => item.filename.toLowerCase() === lowerTarget);
+    if (byName) return byName;
+  }
+  if (attachments.length === 1) {
+    return attachments[0]!;
+  }
+  const available = attachments.map((a) => `${a.filename} (id=${a.attachmentId})`).join(", ");
+  throw new ValidationError(
+    `Email có nhiều file đính kèm — vui lòng truyền rõ attachmentId hoặc filename (${available}).`,
+  );
 }
 
 export function registerGoogleMailTools(server: McpServer) {
@@ -138,17 +210,26 @@ export function registerGoogleMailTools(server: McpServer) {
         const msg = await gmailFetch<GmailMessage>(`/messages/${messageId}?format=full`, config);
         const headers = msg.payload?.headers;
         const body = extractPlainTextBody(msg.payload) || msg.snippet || "";
+        const attachments = collectEmailAttachments(msg.payload);
 
-        const text = [
+        const sections = [
           `From: ${getHeader(headers, "From")}`,
           `To: ${getHeader(headers, "To")}`,
           `Subject: ${getHeader(headers, "Subject")}`,
           `Date: ${getHeader(headers, "Date")}`,
           "",
           body,
-        ].join("\n");
+        ];
+        if (attachments.length > 0) {
+          sections.push("", "Attachments:");
+          for (const att of attachments) {
+            sections.push(
+              `- filename="${att.filename}" | mimeType=${att.mimeType} | size=${att.size} | attachmentId="${att.attachmentId}"`,
+            );
+          }
+        }
 
-        return { content: [{ type: "text" as const, text }] };
+        return { content: [{ type: "text" as const, text: sections.join("\n") }] };
       }),
     ),
   );
@@ -193,6 +274,99 @@ export function registerGoogleMailTools(server: McpServer) {
           });
 
           return { content: [{ type: "text" as const, text: `Đã gửi email tới ${to} (id: ${result.id})` }] };
+        },
+      ),
+    ),
+  );
+
+  // 3.1. TOOL: DOWNLOAD EMAIL ATTACHMENT TO ARTIFACTS (lưu trực tiếp vào /tmp/artifacts/{turnId}/ cho sandbox)
+  server.registerTool(
+    "download_email_attachment_to_artifacts",
+    {
+      description:
+        "Tải file đính kèm (.xlsx, .csv, .pdf... tối đa 10MB) từ 1 email Gmail về /tmp/artifacts/{turnId}/ để Python sandbox đọc trực tiếp mà không đẩy nội dung nhị phân vào context LLM.",
+      inputSchema: {
+        messageId: z.string().describe("ID email lấy từ list_emails / read_email"),
+        turnId: z.string().describe("Turn ID để lưu vào /tmp/artifacts/{turnId}/"),
+        attachmentId: z
+          .string()
+          .optional()
+          .describe("ID file đính kèm (từ read_email); bỏ trống nếu email chỉ có 1 file đính kèm hoặc khớp theo filename"),
+        filename: z.string().optional().describe("Tên file đích (mặc định dùng tên gốc của attachment đã làm sạch)"),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    withErrorHandling(
+      "download_email_attachment_to_artifacts",
+      withAuthContext(
+        PROVIDER,
+        async (
+          {
+            messageId,
+            turnId,
+            attachmentId,
+            filename,
+          }: {
+            messageId: string;
+            turnId: string;
+            attachmentId?: string;
+            filename?: string;
+          },
+          config: GoogleMailConnectionConfig | undefined,
+        ) => {
+          const safeTurnId = sanitizeTurnId(turnId);
+          const msg = await gmailFetch<GmailMessage>(`/messages/${messageId}?format=full`, config);
+          const target = resolveTargetAttachment(
+            collectEmailAttachments(msg.payload),
+            attachmentId?.trim(),
+            filename,
+          );
+          if (target.size > MAX_EMAIL_ATTACHMENT_BYTES) {
+            throw new ValidationError(
+              `File đính kèm "${target.filename}" vượt quá giới hạn 10MB (${target.size} bytes).`,
+            );
+          }
+
+          const payload = await gmailFetch<GmailAttachmentData>(
+            `/messages/${messageId}/attachments/${target.attachmentId}`,
+            config,
+          );
+          if (!payload.data) {
+            throw new ValidationError(`Attachment "${target.filename}" không có dữ liệu tải về.`);
+          }
+
+          const buffer = decodeBase64UrlBuffer(payload.data);
+          if (buffer.length > MAX_EMAIL_ATTACHMENT_BYTES) {
+            throw new ValidationError(
+              `File đính kèm "${target.filename}" vượt quá giới hạn 10MB (${buffer.length} bytes).`,
+            );
+          }
+
+          const safeName = sanitizeArtifactFilename(filename?.trim() || target.filename);
+          const targetPath = resolveSafeTurnFilePath(safeTurnId, safeName);
+          await fs.promises.writeFile(targetPath, buffer);
+
+          return {
+            content: [
+              {
+                type: "text" as const,
+                text: JSON.stringify(
+                  {
+                    status: "saved_to_artifacts",
+                    turnId: safeTurnId,
+                    messageId,
+                    attachmentId: target.attachmentId,
+                    filename: safeName,
+                    containerPath: `/tmp/artifacts/${safeTurnId}/${safeName}`,
+                    byteSize: buffer.length,
+                    mimeType: target.mimeType,
+                  },
+                  null,
+                  2,
+                ),
+              },
+            ],
+          };
         },
       ),
     ),

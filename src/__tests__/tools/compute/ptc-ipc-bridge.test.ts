@@ -64,12 +64,12 @@ describe("ReadOnlyIpcDispatcher", () => {
     const { dispatcher } = createDispatcher();
     const exec = dispatcher.createRunExecutor({ ownerId: "u1", turnId: "turn-budget" });
 
-    for (let i = 1; i <= 15; i++) {
+    for (let i = 1; i <= 20; i++) {
       const res = await exec({ id: `req-${i}`, tool: "google_sheets.read_sheet_values", args: {} });
       expect(res.ok).toBe(true);
     }
 
-    const over = await exec({ id: "req-16", tool: "google_sheets.read_sheet_values", args: {} });
+    const over = await exec({ id: "req-21", tool: "google_sheets.read_sheet_values", args: {} });
     expect(over.ok).toBe(false);
     expect(over.error).toContain("PTC_IPC_BUDGET_EXCEEDED");
   });
@@ -92,5 +92,55 @@ describe("ReadOnlyIpcDispatcher", () => {
     expect(res.text).toBeUndefined();
     expect(res.spilledToFile).toBe("/tmp/artifacts/turn-spill/ipc_res_1.txt");
     expect(fs.readFileSync(path.join(tmpBase, "turn-spill", "ipc_res_1.txt"), "utf8").length).toBe(520_000);
+  });
+
+  it("enforces allowedProviders fail-closed (AC-16): blocks outside/empty scope, allows permitted domain", async () => {
+    const { dispatcher, readSpy } = createDispatcher();
+
+    const restrictedExec = dispatcher.createRunExecutor({
+      ownerId: "owner-scope",
+      turnId: "turn-scope",
+      allowedProviders: ["google_drive"],
+    });
+    const blocked = await restrictedExec({
+      id: "scope-1",
+      tool: "google_sheets.read_sheet_values",
+      args: { range: "A1:B2" },
+    });
+    expect(blocked.ok).toBe(false);
+    expect(blocked.error).toContain("PTC_FORBIDDEN_PROVIDER");
+    expect(readSpy).not.toHaveBeenCalled();
+
+    const emptyExec = dispatcher.createRunExecutor({
+      ownerId: "owner-scope",
+      turnId: "turn-scope",
+      allowedProviders: [],
+    });
+    const blockedEmpty = await emptyExec({
+      id: "scope-2",
+      tool: "google_sheets.read_sheet_values",
+      args: {},
+    });
+    expect(blockedEmpty.ok).toBe(false);
+    expect(blockedEmpty.error).toContain("PTC_FORBIDDEN_PROVIDER");
+    expect(readSpy).not.toHaveBeenCalled();
+
+    const allowedExec = dispatcher.createRunExecutor({
+      ownerId: "owner-scope",
+      turnId: "turn-scope",
+      allowedProviders: ["google_sheets"],
+    });
+    const allowed = await allowedExec({
+      id: "scope-3",
+      tool: "google_sheets.read_sheet_values",
+      args: { range: "A1:B2" },
+    });
+    expect(allowed.ok).toBe(true);
+    expect(readSpy).toHaveBeenCalledTimes(1);
+    const passedExtra = readSpy.mock.calls[0]![1];
+    expect(passedExtra.authInfo?.extra).toEqual({
+      ownerId: "owner-scope",
+      allowedProviders: ["google_sheets"],
+    });
   });
 });

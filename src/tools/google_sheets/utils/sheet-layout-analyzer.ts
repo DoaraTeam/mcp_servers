@@ -79,7 +79,7 @@ export interface SheetStructureOverview {
   sampleDataRows: CellMatrixValue[][];
 }
 
-const TOTAL_LABEL_PATTERN = /^(tổng(\s+cộng)?|tong(\s+cong)?|total|grand\s+total|subtotal|cộng)\b/i;
+const TOTAL_LABEL_PATTERN = /^(tổng(\s+cộng|\s+thanh\s+toán)?|tong(\s+cong)?|total|grand\s+total|subtotal|cộng(\s+tiền\s+hàng)?|thuế\s+gtgt|vat\b|chiết\s+khấu)\b/i;
 const MAX_ANALYZED_COLUMNS = 52;
 const MAX_SAMPLE_ROWS = 5;
 
@@ -498,13 +498,15 @@ export function analyzeSheetLayout(params: {
 }
 
 const LEADING_ZERO_TEXT_PATTERN = /^0\d+$/;
+const LONG_DIGITS_TEXT_PATTERN = /^\d{15,}$/;
 const ISO_DATE_ONLY_PATTERN = /^\d{4}-\d{2}-\d{2}$/;
 const FOOTER_AGGREGATE_FORMULA_PATTERN =
   /^=(\s*(?:SUM|AVERAGE|COUNT|COUNTA|MIN|MAX|SUBTOTAL)\s*\((?:\s*\d+\s*,\s*)?)([A-Z]{1,3})(\d+)(?::([A-Z]{1,3})(\d+))?(\s*\))$/i;
 
 /**
- * Khi ghi bằng USER_ENTERED, Google Sheets tự ép chuỗi "0826441582" hoặc "00123"
- * thành số nguyên và làm mất các số 0 đứng đầu. Tiền tố "'" giữ nguyên kiểu text gốc.
+ * Khi ghi bằng USER_ENTERED, Google Sheets tự ép chuỗi "0826441582" thành số mất
+ * số 0 đầu, hoặc ép chuỗi số >= 15 chữ số (số TK ngân hàng, mã vận đơn) thành ký hiệu
+ * khoa học 1.23E+17 gây mất độ chính xác. Tiền tố "'" giữ nguyên kiểu text gốc.
  */
 export function normalizeMatrixForUserEntered(
   matrix: CellMatrixValue[][],
@@ -513,7 +515,10 @@ export function normalizeMatrixForUserEntered(
   if (valueInputOption !== "USER_ENTERED") return matrix;
   return matrix.map((row) =>
     row.map((cell) =>
-      typeof cell === "string" && LEADING_ZERO_TEXT_PATTERN.test(cell) ? `'${cell}` : cell,
+      typeof cell === "string" &&
+      (LEADING_ZERO_TEXT_PATTERN.test(cell) || LONG_DIGITS_TEXT_PATTERN.test(cell))
+        ? `'${cell}`
+        : cell,
     ),
   );
 }
