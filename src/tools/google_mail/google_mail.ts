@@ -120,6 +120,16 @@ function collectEmailAttachments(part: GmailPart | undefined): GmailAttachmentMe
   return items;
 }
 
+function normalizeAttachmentName(name: string): string {
+  return name
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/đ/g, "d")
+    .replace(/Đ/g, "D")
+    .trim()
+    .toLowerCase();
+}
+
 function resolveTargetAttachment(
   attachments: GmailAttachmentMeta[],
   requestedId: string | undefined,
@@ -130,14 +140,13 @@ function resolveTargetAttachment(
   }
   if (requestedId) {
     const byId = attachments.find((item) => item.attachmentId === requestedId);
-    if (!byId) {
-      throw new ValidationError(`Không tìm thấy attachmentId "${requestedId}" trong email.`);
-    }
-    return byId;
+    if (byId) return byId;
   }
   if (requestedFilename) {
-    const lowerTarget = requestedFilename.trim().toLowerCase();
-    const byName = attachments.find((item) => item.filename.toLowerCase() === lowerTarget);
+    const normalizedTarget = normalizeAttachmentName(requestedFilename);
+    const byName = attachments.find(
+      (item) => normalizeAttachmentName(item.filename) === normalizedTarget,
+    );
     if (byName) return byName;
   }
   if (attachments.length === 1) {
@@ -155,7 +164,7 @@ export function registerGoogleMailTools(server: McpServer) {
     "list_emails",
     {
       description:
-        "Tìm/liệt kê email theo cú pháp tìm kiếm Gmail (VD 'from:boss@x.com is:unread', 'subject:invoice'), trả về người gửi, tiêu đề, ngày, đoạn preview. Dùng khi user hỏi có email nào, hoặc cần đúng messageId trước khi gọi read_email. KHÔNG trả nội dung đầy đủ email.",
+        "Tìm/liệt kê email theo cú pháp tìm kiếm Gmail (VD 'from:boss@x.com is:unread', 'subject:invoice', 'has:attachment filename:pdf'), trả về người gửi, tiêu đề, ngày, đoạn preview. Lưu ý: token `#inbox/FMfc...` trên URL web Gmail KHÔNG phải query/messageId API — hãy tìm theo từ khóa/người gửi/file đính kèm và chuyển ngay sang read_email khi đã có ứng viên khớp, không gọi list_emails lặp lại nhiều lần.",
       inputSchema: {
         query: z.string().optional().describe("Cú pháp tìm kiếm Gmail, để trống lấy email gần đây nhất"),
         maxResults: z.number().int().min(1).max(50).optional().describe("Số email tối đa, mặc định 10"),

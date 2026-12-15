@@ -31,10 +31,14 @@ const verifyInternalCaller: RequestHandler = (req: Request & { auth?: AuthInfo }
   }
 
   const ownerId = req.headers["x-owner-id"];
+  const conversationId = req.headers["x-conversation-id"];
   const allowedProviders = parseAllowedProvidersHeader(req.headers["x-allowed-providers"]);
   const extra: Record<string, unknown> = {};
   if (typeof ownerId === "string") {
     extra.ownerId = ownerId;
+  }
+  if (typeof conversationId === "string" && conversationId.trim()) {
+    extra.conversationId = conversationId.trim();
   }
   if (allowedProviders !== undefined) {
     extra.allowedProviders = allowedProviders;
@@ -52,7 +56,7 @@ const verifyInternalCaller: RequestHandler = (req: Request & { auth?: AuthInfo }
 /** 1 domain tool (VD "sql_server", "github") — mount tại `/mcp/{key}`. */
 export type AgentMap = Record<string, (server: McpServer) => void>;
 
-export type ProviderAuthMode = "oauth2" | "form" | "system";
+export type ProviderAuthMode = "oauth2" | "form" | "system" | "delegated";
 
 export interface McpProviderDescriptor {
   id: string;

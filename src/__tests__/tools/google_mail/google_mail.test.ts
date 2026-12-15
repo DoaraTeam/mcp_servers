@@ -322,4 +322,61 @@ describe("email attachment metadata & download_email_attachment_to_artifacts (AC
     );
     expect(traversalRes.isError).toBe(true);
   });
+
+  it("falls back to accent-folded filename or sole attachment when Gmail rotates attachmentId", async () => {
+    const pdfBytes = Buffer.from("%PDF-1.7");
+    const b64url = pdfBytes.toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+
+    mockGmailFetch
+      .mockResolvedValueOnce({
+        id: "msg-rot-1",
+        payload: {
+          parts: [
+            {
+              filename: "11. Thủy Phước Thịnh.pdf",
+              mimeType: "application/pdf",
+              body: { attachmentId: "att-fresh-token", size: pdfBytes.length },
+            },
+          ],
+        },
+      })
+      .mockResolvedValueOnce({ size: pdfBytes.length, data: b64url });
+
+    const { tools } = registerAndCapture();
+    const res = await tools.get("download_email_attachment_to_artifacts")!(
+      {
+        messageId: "msg-rot-1",
+        turnId: "turn-mail-rot",
+        attachmentId: "att-stale-token",
+        filename: "11. Thuy Phuoc Thinh.pdf",
+      },
+      EXTRA,
+    );
+
+    expect(res.isError).toBeUndefined();
+    const parsed = JSON.parse(res.content[0].text);
+    expect(parsed.attachmentId).toBe("att-fresh-token");
+    expect(parsed.filename).toBe("11._Thuy_Phuoc_Thinh.pdf");
+  });
+
+  it("throws ValidationError when email has multiple attachments and neither rotated attachmentId nor filename matches", async () => {
+    mockGmailFetch.mockResolvedValueOnce({
+      id: "msg-multi-att",
+      payload: {
+        parts: [
+          { filename: "a.pdf", mimeType: "application/pdf", body: { attachmentId: "att-a", size: 100 } },
+          { filename: "b.pdf", mimeType: "application/pdf", body: { attachmentId: "att-b", size: 100 } },
+        ],
+      },
+    });
+
+    const { tools } = registerAndCapture();
+    const res = await tools.get("download_email_attachment_to_artifacts")!(
+      { messageId: "msg-multi-att", turnId: "turn-mail-multi", attachmentId: "att-stale" },
+      EXTRA,
+    );
+
+    expect(res.isError).toBe(true);
+    expect(res.content[0].text).toContain("a.pdf");
+  });
 });

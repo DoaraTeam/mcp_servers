@@ -10,7 +10,9 @@ RUN pip install --no-cache-dir \
     openpyxl==3.1.5 \
     python-dateutil==2.9.0.post0 \
     xlrd==2.0.1 \
-    charset-normalizer==3.4.1
+    charset-normalizer==3.4.1 \
+    pypdf==5.4.0 \
+    cryptography==44.0.2
 
 COPY docker/sandbox/ /opt/sandbox_sdk/
 RUN chmod -R a+rX /opt/sandbox_sdk

@@ -20,6 +20,7 @@ import { registerGoogleCalendarTools } from "@/tools/google_calendar/google_cale
 import { registerSlackTools } from "@/tools/slack/slack.js";
 import { registerNotionTools } from "@/tools/notion/notion.js";
 import { registerComputeTools } from "@/tools/compute/compute.js";
+import { registerPlaywrightTools } from "@/tools/playwright/playwright.js";
 import { ReadOnlyIpcDispatcher } from "@/tools/compute/utils/ptc-ipc-bridge.js";
 import { createLogger } from "@/core/logger.js";
 import { startRelayOutboundMode } from "@/tools/relay/start-relay.js";
@@ -97,6 +98,13 @@ const DOMAIN_DEFINITIONS: Record<string, DomainDefinition> = {
     label: "Python Compute",
     description: "Chạy code Python trong Docker Sandbox cách ly mạng (--network=none) để xử lý CSV/Excel và tính toán chính xác.",
     authType: "system",
+  },
+  playwright: {
+    register: registerPlaywrightTools,
+    label: "Playwright Browser",
+    description:
+      "Mở trang web không có API, trích xuất bảng HTML hoặc tải file báo cáo vào artifacts cho Python xử lý (chống SSRF).",
+    authType: "delegated",
   },
 };
 
