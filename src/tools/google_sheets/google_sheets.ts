@@ -64,18 +64,79 @@ interface BatchUpdateArgs {
   valueInputOption?: "USER_ENTERED" | "RAW";
 }
 
+const MATRIX_2D_CONTRACT_GUIDE =
+  'Yêu cầu mảng 2 chiều [[col1, ...], [val1, ...]] (dùng etl.etl_transform với outputMode="matrix_2d" hoặc xuất Python list[list]; không bọc trong {header, rows} hay [{...}]).';
+const MAX_BATCH_MATRIX_COLUMNS = 1_000;
+const MAX_BATCH_MATRIX_CELLS = 5_000_000;
+
+function describeInvalidMatrixShape(value: unknown): string {
+  if (value === null) return 'null';
+  if (Array.isArray(value)) {
+    if (value.length === 0) return 'mảng rỗng []';
+    const first = value[0];
+    if (first !== null && typeof first === 'object' && !Array.isArray(first)) {
+      return 'mảng các object [{...}] (khả năng thiếu outputMode="matrix_2d")';
+    }
+    return `mảng 1D / phần tử kiểu ${typeof first} thay vì mảng dòng [...]`;
+  }
+  if (typeof value === 'object') {
+    const keys = Object.keys(value).slice(0, 5).join(', ');
+    return keys ? `JSON object {${keys}}` : 'JSON object {}';
+  }
+  return `kiểu ${typeof value}`;
+}
+
+function assertValidMatrix2D(value: unknown, sourceLabel: string): CellMatrixValue[][] {
+  if (!Array.isArray(value) || value.length === 0) {
+    throw new ValidationError(
+      `${sourceLabel} không chứa mảng 2D hợp lệ (nhận ${describeInvalidMatrixShape(value)}). ${MATRIX_2D_CONTRACT_GUIDE}`,
+    );
+  }
+  const firstRowLen = Array.isArray(value[0]) ? value[0].length : 0;
+  let totalCells = 0;
+
+  for (let i = 0; i < value.length; i++) {
+    const row = value[i];
+    if (!Array.isArray(row)) {
+      throw new ValidationError(
+        `${sourceLabel} không phải mảng 2D hợp lệ ở phần tử [${i}] (nhận ${describeInvalidMatrixShape(value)}). ${MATRIX_2D_CONTRACT_GUIDE}`,
+      );
+    }
+    totalCells += row.length;
+    if (row.length > MAX_BATCH_MATRIX_COLUMNS) {
+      throw new ValidationError(
+        `${sourceLabel} có dòng [${i}] dài ${row.length} cột, vượt ngưỡng ${MAX_BATCH_MATRIX_COLUMNS} cột (dấu hiệu còn cột ma XFD của Excel). Hãy dùng etl.etl_transform hoặc cắt đúng số cột dữ liệu.`,
+      );
+    }
+    if (row.length > 256 && firstRowLen > 0 && row.length > firstRowLen * 4 + 32) {
+      throw new ValidationError(
+        `${sourceLabel} bị lệch cột bất thường ở dòng [${i}] (${row.length} cột so với header ${firstRowLen} cột — dấu hiệu còn cột ma Excel). Hãy cắt gọn mỗi dòng về ${firstRowLen} cột.`,
+      );
+    }
+  }
+
+  if (totalCells > MAX_BATCH_MATRIX_CELLS) {
+    throw new ValidationError(
+      `${sourceLabel} chứa ${totalCells.toLocaleString("en-US")} ô, vượt ngưỡng an toàn ${MAX_BATCH_MATRIX_CELLS.toLocaleString("en-US")} ô của Google Sheets.`,
+    );
+  }
+  return value as CellMatrixValue[][];
+}
+
 async function resolveBatchMatrix(args: BatchUpdateArgs): Promise<CellMatrixValue[][]> {
-  if (Array.isArray(args.values) && args.values.length > 0) return args.values;
   const filePath = args.payloadFilePath?.trim();
   const turnId = args.turnId?.trim();
+  if (Array.isArray(args.values) && args.values.length > 0) {
+    return assertValidMatrix2D(args.values, 'Tham số "values"');
+  }
   if (!filePath || !turnId) {
+    if (args.values !== undefined) {
+      return assertValidMatrix2D(args.values, 'Tham số "values"');
+    }
     throw new ValidationError("Cần truyền values (mảng 2D) hoặc cả payloadFilePath + turnId.");
   }
   const loaded = await readTurnJsonFile<unknown>(turnId, filePath);
-  if (!Array.isArray(loaded) || loaded.length === 0) {
-    throw new ValidationError(`File "${filePath}" không chứa mảng 2D hợp lệ.`);
-  }
-  return loaded as CellMatrixValue[][];
+  return assertValidMatrix2D(loaded, `File "${filePath}"`);
 }
 
 async function syncPostWriteSheetState(params: {

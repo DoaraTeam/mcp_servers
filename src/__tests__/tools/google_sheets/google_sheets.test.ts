@@ -508,4 +508,72 @@ describe("get_sheet_structure & batch_update_values", () => {
     expect(body.formulaSpansCopied).toBe(1);
     expect(body.footerFormulasExpanded).toBe(3);
   });
+
+  it("AC-38: rejects {header, rows}, [{...}] object arrays, and 1D arrays from payloadFilePath or values without calling Sheets API", async () => {
+    const { tools } = registerAndCapture();
+    const handler = tools.get("batch_update_values")!;
+
+    mockReadTurnJsonFile.mockResolvedValueOnce({ header: ["A"], rows: [["1"]] });
+    const objRes = await handler(
+      { spreadsheetId: "ss-1", payloadFilePath: "transformed_matrix.json", turnId: "turn-56" },
+      EXTRA,
+    );
+    expect(objRes.isError).toBe(true);
+    const objErr = JSON.parse(objRes.content[0].text) as { code: string; message: string };
+    expect(objErr.code).toBe("VALIDATION_ERROR");
+    expect(objErr.message).toContain("JSON object {header, rows}");
+    expect(objErr.message).toContain('outputMode="matrix_2d"');
+
+    mockReadTurnJsonFile.mockResolvedValueOnce([{ col: "val" }]);
+    const objArrRes = await handler(
+      { spreadsheetId: "ss-1", payloadFilePath: "transformed_matrix.json", turnId: "turn-56" },
+      EXTRA,
+    );
+    expect(objArrRes.isError).toBe(true);
+    const objArrErr = JSON.parse(objArrRes.content[0].text) as { code: string; message: string };
+    expect(objArrErr.code).toBe("VALIDATION_ERROR");
+    expect(objArrErr.message).toContain("phần tử [0]");
+    expect(objArrErr.message).toContain("mảng các object [{...}]");
+
+    const flatRes = await handler(
+      { spreadsheetId: "ss-1", values: ["not-a-row"] as unknown as string[][] },
+      EXTRA,
+    );
+    expect(flatRes.isError).toBe(true);
+    const flatErr = JSON.parse(flatRes.content[0].text) as { code: string; message: string };
+    expect(flatErr.code).toBe("VALIDATION_ERROR");
+    expect(flatErr.message).toContain('Tham số "values"');
+    expect(mockBatchUpdateRanges).not.toHaveBeenCalled();
+  });
+
+  it("AC-40: rejects >1000 ghost columns, staggered column bloat, and >5M cell payloads before calling Sheets API", async () => {
+    const { tools } = registerAndCapture();
+    const handler = tools.get("batch_update_values")!;
+
+    mockReadTurnJsonFile.mockResolvedValueOnce([
+      Array.from({ length: 33 }, (_, i) => `H${i}`),
+      Array.from({ length: 300 }, () => ""),
+    ]);
+    const ghostRes = await handler(
+      { spreadsheetId: "ss-1", payloadFilePath: "transformed_matrix.json", turnId: "turn-57" },
+      EXTRA,
+    );
+    expect(ghostRes.isError).toBe(true);
+    const ghostErr = JSON.parse(ghostRes.content[0].text) as { code: string; message: string };
+    expect(ghostErr.code).toBe("VALIDATION_ERROR");
+    expect(ghostErr.message).toContain("lệch cột bất thường");
+
+    const sharedWideRow = Array.from({ length: 1_000 }, (_, i) => i);
+    const hugeMatrix = Array.from({ length: 5_001 }, () => sharedWideRow);
+    mockReadTurnJsonFile.mockResolvedValueOnce(hugeMatrix);
+    const hugeRes = await handler(
+      { spreadsheetId: "ss-1", payloadFilePath: "transformed_matrix.json", turnId: "turn-57" },
+      EXTRA,
+    );
+    expect(hugeRes.isError).toBe(true);
+    const hugeErr = JSON.parse(hugeRes.content[0].text) as { code: string; message: string };
+    expect(hugeErr.code).toBe("VALIDATION_ERROR");
+    expect(hugeErr.message).toContain("5,001,000 ô");
+    expect(mockBatchUpdateRanges).not.toHaveBeenCalled();
+  });
 });
