@@ -19,7 +19,7 @@ export function registerComputeTools(server: McpServer, ipcDispatcher?: ReadOnly
     "run_python",
     {
       description:
-        "Chạy code Python (có sẵn pandas, openpyxl, python-dateutil, pypdf + cryptography để đọc và `.decrypt(password)` file PDF mã hóa) trong Docker Sandbox cách ly mạng (--network=none — KHÔNG gọi `pip install` vì container offline). Khi truyền `turnId`, sandbox mount `/tmp/artifacts/{turnId}/` và nếu chạy thành công sẽ TỰ ĐỘNG trả kèm `artifacts` manifest (tên file, kích thước, số dòng, cột, sample ngắn). Khi cần vừa đọc/đối chiếu nhiều nguồn chỉ đọc (SQL, Google Sheets, Drive, Gmail) ngay bên trong script Python để tránh nhiều vòng ReAct, bật `enableIpc=true` (kèm `turnId`) và import `sandbox_tools`. Hãy gộp đọc, làm sạch, ghi file output và print() tóm tắt cuối cùng vào 1 lần chạy duy nhất.",
+        "Chạy code Python (có sẵn pandas, numpy, scipy, matplotlib [Agg], openpyxl, python-dateutil, pypdf + cryptography) trong Docker Sandbox cách ly mạng (--network=none — KHÔNG gọi `pip install` vì container offline). Khi truyền `turnId`, sandbox mount `/tmp/artifacts/{turnId}/` và nếu chạy thành công sẽ TỰ ĐỘNG trả kèm `artifacts` manifest. Hỗ trợ phân tích thống kê/anomaly/xu hướng (`scipy`) và xuất `chart_spec.json`, `analysis_insights.json`, ảnh biểu đồ `.png`/`.svg` hoặc `analysis_report.md` vào `/tmp/artifacts/{turnId}/`. Khi cần kéo nhiều nguồn chỉ đọc ngay trong sandbox, bật `enableIpc=true` (kèm `turnId`). Hãy gộp xử lý, ghi file output và print() tóm tắt vào 1 lần chạy duy nhất.",
       inputSchema: {
         code: z
           .string()

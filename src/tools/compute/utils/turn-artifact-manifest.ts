@@ -3,7 +3,7 @@ import * as path from "node:path";
 import { ensureTurnDir } from "@/core/turn-artifacts.js";
 import { inspectXlsxArtifact } from "@/tools/compute/utils/xlsx-manifest-inspector.js";
 
-export type ArtifactKind = "csv" | "tsv" | "xlsx" | "json" | "text" | "binary";
+export type ArtifactKind = "csv" | "tsv" | "xlsx" | "json" | "text" | "image" | "binary";
 
 export interface TurnArtifactManifestItem {
   filename: string;
@@ -31,7 +31,9 @@ function classifyArtifactKind(filename: string): ArtifactKind {
   if (ext === ".tsv") return "tsv";
   if (ext === ".xlsx") return "xlsx";
   if (ext === ".json") return "json";
+  if (ext === ".png") return "image";
   if (ext === ".txt" || ext === ".md" || ext === ".log") return "text";
+  // .svg / .html giữ ở nhóm binary để không đọc nội dung thô vào manifest JSON
   return "binary";
 }
 
