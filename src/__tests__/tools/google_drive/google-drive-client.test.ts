@@ -1,11 +1,14 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import {
+  createDriveFolder,
   driveFetch,
   driveFetchText,
+  moveDriveFile,
+  RESUMABLE_UPLOAD_THRESHOLD_BYTES,
   uploadBinaryFile,
   uploadTextFile,
 } from "@/tools/google_drive/utils/google-drive-client.js";
-import { AuthenticationError } from "@/core/errors.js";
+import { AuthenticationError, ValidationError } from "@/core/errors.js";
 
 function jsonResponse(status: number, body: unknown): Response {
   return {
@@ -156,5 +159,96 @@ describe("uploadBinaryFile", () => {
     const bodyText = Buffer.from(init?.body as Uint8Array).toString("utf8");
     expect(bodyText).toContain("\r\n\r\n{}\r\n");
     expect(bodyText).not.toContain('"parents"');
+  });
+
+  it("includes targetMimeType on conversion and uses resumable upload when buffer exceeds 5MB", async () => {
+    const bigBuf = Buffer.alloc(RESUMABLE_UPLOAD_THRESHOLD_BYTES + 1024, 0x41);
+    vi.mocked(fetch)
+      .mockResolvedValueOnce({
+        status: 200,
+        statusText: "OK",
+        ok: true,
+        headers: new Headers({ location: "https://upload.example/session-1" }),
+        text: async () => "",
+      } as Response)
+      .mockResolvedValueOnce(
+        jsonResponse(200, { id: "gs-1", name: "BOM.xlsx", webViewLink: "https://docs.google.com/spreadsheets/d/gs-1/edit" }),
+      );
+
+    const res = await uploadBinaryFile({
+      name: "BOM.xlsx",
+      mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      buffer: bigBuf,
+      config: { access_token: "at-1" },
+      targetMimeType: "application/vnd.google-apps.spreadsheet",
+    });
+
+    expect(res.id).toBe("gs-1");
+    const [initUrl, initOpts] = vi.mocked(fetch).mock.calls[0]!;
+    expect(String(initUrl)).toContain("uploadType=resumable");
+    expect(String(initOpts?.body)).toContain('"mimeType":"application/vnd.google-apps.spreadsheet"');
+    expect(String(vi.mocked(fetch).mock.calls[1]![0])).toBe("https://upload.example/session-1");
+  });
+
+  it("rejects targetMimeType on binary targetFileId, allows same-mime Google Sheet overwrite, and supports createDriveFolder / moveDriveFile", async () => {
+    vi.mocked(fetch).mockResolvedValueOnce(
+      jsonResponse(200, {
+        id: "f1",
+        name: "raw.xlsx",
+        mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      }),
+    );
+    await expect(
+      uploadBinaryFile({
+        mimeType: "text/csv",
+        buffer: Buffer.from("a,b"),
+        config: { access_token: "at-1" },
+        targetFileId: "f1",
+        targetMimeType: "application/vnd.google-apps.spreadsheet",
+      }),
+    ).rejects.toThrow(ValidationError);
+
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(
+        jsonResponse(200, {
+          id: "gs-existing",
+          name: "BOM chuẩn hóa",
+          mimeType: "application/vnd.google-apps.spreadsheet",
+        }),
+      )
+      .mockResolvedValueOnce(
+        jsonResponse(200, {
+          id: "gs-existing",
+          name: "BOM chuẩn hóa",
+          webViewLink: "https://docs.google.com/spreadsheets/d/gs-existing/edit",
+        }),
+      );
+    const overwrittenSheet = await uploadBinaryFile({
+      mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      buffer: Buffer.from("updated-xlsx"),
+      config: { access_token: "at-1" },
+      targetFileId: "gs-existing",
+      targetMimeType: "application/vnd.google-apps.spreadsheet",
+    });
+    expect(overwrittenSheet.id).toBe("gs-existing");
+    const [patchUrl, patchInit] = vi.mocked(fetch).mock.calls[2]!;
+    expect(String(patchUrl)).toBe(
+      "https://www.googleapis.com/upload/drive/v3/files/gs-existing?uploadType=multipart&fields=id,name,webViewLink",
+    );
+    expect(patchInit?.method).toBe("PATCH");
+    expect(Buffer.from(patchInit?.body as Uint8Array).toString("utf8")).toContain(
+      '"mimeType":"application/vnd.google-apps.spreadsheet"',
+    );
+
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse(200, { id: "dir-1", name: "Reports" }));
+    expect((await createDriveFolder({ name: "Reports", config: { access_token: "at-1" } })).id).toBe("dir-1");
+
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(jsonResponse(200, { id: "f1", parents: ["old-dir"] }))
+      .mockResolvedValueOnce(jsonResponse(200, { id: "f1", name: "renamed.xlsx", parents: ["dir-1"] }));
+    const moved = await moveDriveFile({ fileId: "f1", targetFolderId: "dir-1", newName: "renamed.xlsx", config: { access_token: "at-1" } });
+    expect(moved.parents).toEqual(["dir-1"]);
+    expect(String(vi.mocked(fetch).mock.calls[5]![0])).toContain("addParents=dir-1");
+    expect(String(vi.mocked(fetch).mock.calls[5]![0])).toContain("removeParents=old-dir");
   });
 });

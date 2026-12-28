@@ -326,8 +326,34 @@ describe("risk annotations (Giai đoạn 3 — Risk Gate đọc field này để
   it("marks create_page/append_page_content/update_block with destructiveHint: true — runs UNGATED today, Risk Gate not built yet", () => {
     const { configs } = registerAndCapture();
 
-    for (const name of ["create_page", "append_page_content", "update_block"]) {
+    for (const name of ["create_page", "append_page_content", "update_block", "create_database_item", "update_database_item"]) {
       expect(configs.get(name)?.annotations).toEqual({ readOnlyHint: false, destructiveHint: true });
     }
+  });
+
+  it("creates and updates database items with automatic schema property mapping", async () => {
+    mockNotionFetch
+      .mockResolvedValueOnce({ properties: { Task: { type: "title" }, Status: { type: "status" }, Points: { type: "number" } } })
+      .mockResolvedValueOnce({ id: ROW_ID, url: "https://notion.so/row-1" })
+      .mockResolvedValueOnce({ parent: { database_id: DB_ID } })
+      .mockResolvedValueOnce({ properties: { Status: { type: "status" } } })
+      .mockResolvedValueOnce({ id: ROW_ID, url: "https://notion.so/row-1" });
+
+    const { tools } = registerAndCapture();
+    const created = await tools.get("create_database_item")!(
+      { databaseId: DB_ID, properties: { Task: "Fix MCP", Status: "In Progress", Points: 3 } },
+      EXTRA,
+    );
+    expect(JSON.parse(created.content[0].text).pageId).toBe(ROW_ID);
+    const postBody = JSON.parse(String(mockNotionFetch.mock.calls[1]![2].body));
+    expect(postBody.properties.Task).toEqual({ title: [{ type: "text", text: { content: "Fix MCP" } }] });
+    expect(postBody.properties.Status).toEqual({ status: { name: "In Progress" } });
+    expect(postBody.properties.Points).toEqual({ number: 3 });
+
+    const updated = await tools.get("update_database_item")!(
+      { pageId: ROW_ID, properties: { Status: "Done" } },
+      EXTRA,
+    );
+    expect(JSON.parse(updated.content[0].text).pageId).toBe(ROW_ID);
   });
 });

@@ -55,3 +55,59 @@ export async function slackFetch<T extends SlackEnvelope = SlackEnvelope>(
 
   return data;
 }
+
+export interface SlackUploadFileParams {
+  channelId: string;
+  filename: string;
+  contentType: string;
+  buffer: Buffer;
+  title?: string;
+  initialComment?: string;
+  threadTs?: string;
+  config: SlackConnectionConfig | undefined;
+}
+
+export async function slackUploadExternalFile(params: SlackUploadFileParams): Promise<{ fileId: string; permalink?: string }> {
+  const token = resolveToken(params.config);
+  const form = new URLSearchParams({
+    filename: params.filename,
+    length: String(params.buffer.length),
+  });
+  const urlRes = await slackFetch<{ ok: boolean; upload_url?: string; file_id?: string }>(
+    "/files.getUploadURLExternal",
+    params.config,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded" },
+      body: form.toString(),
+    },
+  );
+  if (!urlRes.upload_url || !urlRes.file_id) {
+    throw new Error("Slack API không trả về upload_url / file_id.");
+  }
+  const putRes = await fetch(urlRes.upload_url, {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": params.contentType,
+    },
+    body: new Uint8Array(params.buffer),
+  });
+  if (!putRes.ok) {
+    throw new Error(`Upload binary lên Slack thất bại HTTP ${putRes.status}`);
+  }
+  const doneRes = await slackFetch<{ ok: boolean; files?: Array<{ id?: string; permalink?: string }> }>(
+    "/files.completeUploadExternal",
+    params.config,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        files: [{ id: urlRes.file_id, title: params.title?.trim() || params.filename }],
+        channel_id: params.channelId,
+        ...(params.threadTs ? { thread_ts: params.threadTs } : {}),
+        ...(params.initialComment ? { initial_comment: params.initialComment } : {}),
+      }),
+    },
+  );
+  return { fileId: urlRes.file_id, permalink: doneRes.files?.[0]?.permalink };
+}

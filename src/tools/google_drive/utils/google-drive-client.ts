@@ -10,6 +10,7 @@ export interface GoogleDriveConnectionConfig {
 
 const DRIVE_API_BASE = "https://www.googleapis.com/drive/v3";
 const DRIVE_UPLOAD_BASE = "https://www.googleapis.com/upload/drive/v3/files";
+const DRIVE_FOLDER_MIME = "application/vnd.google-apps.folder";
 
 function resolveToken(config?: GoogleDriveConnectionConfig): string {
   const token = config?.access_token;
@@ -103,7 +104,8 @@ export async function uploadTextFile(
   return (await res.json()) as UploadedDriveFile;
 }
 
-export const MAX_DRIVE_BINARY_BYTES = 10 * 1024 * 1024; // 10 MB ceiling
+export const MAX_DRIVE_BINARY_BYTES = 25 * 1024 * 1024; // 25 MB ceiling
+export const RESUMABLE_UPLOAD_THRESHOLD_BYTES = 5 * 1024 * 1024; // 5 MB Google recommended multipart limit
 
 export async function driveFetchBuffer(
   path: string,
@@ -130,28 +132,99 @@ export interface UploadBinaryFileParams {
   config: GoogleDriveConnectionConfig | undefined;
   folderId?: string;
   targetFileId?: string;
+  targetMimeType?: string;
+}
+
+async function uploadResumableBinaryFile(params: {
+  token: string;
+  uploadPath: string;
+  method: "POST" | "PATCH";
+  metadataObj: Record<string, unknown>;
+  mimeType: string;
+  buffer: Buffer;
+}): Promise<UploadedDriveFile> {
+  const { token, uploadPath, method, metadataObj, mimeType, buffer } = params;
+  const initRes = await fetch(uploadPath, {
+    method,
+    headers: {
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json; charset=UTF-8",
+      "X-Upload-Content-Type": mimeType,
+      "X-Upload-Content-Length": String(buffer.length),
+    },
+    body: JSON.stringify(metadataObj),
+  });
+  if (!initRes.ok) {
+    const errBody = await initRes.text();
+    throw new Error(`Google Drive API trả lỗi ${initRes.status} ${initRes.statusText}: ${errBody.slice(0, 300)}`);
+  }
+  const sessionUri = initRes.headers.get("location");
+  if (!sessionUri) {
+    throw new Error("Google Drive API không trả về Location URI cho phiên resumable upload.");
+  }
+  const putRes = await fetch(sessionUri, {
+    method: "PUT",
+    headers: {
+      "Content-Type": mimeType,
+      "Content-Length": String(buffer.length),
+    },
+    body: new Uint8Array(buffer),
+  });
+  if (!putRes.ok) {
+    const errBody = await putRes.text();
+    throw new Error(`Google Drive Resumable Upload lỗi ${putRes.status} ${putRes.statusText}: ${errBody.slice(0, 300)}`);
+  }
+  return (await putRes.json()) as UploadedDriveFile;
 }
 
 export async function uploadBinaryFile(params: UploadBinaryFileParams): Promise<UploadedDriveFile> {
-  const { name, mimeType, buffer, config, folderId, targetFileId } = params;
+  const { name, mimeType, buffer, config, folderId, targetFileId, targetMimeType } = params;
   if (buffer.length > MAX_DRIVE_BINARY_BYTES) {
     throw new ValidationError(`File upload vượt quá giới hạn ${MAX_DRIVE_BINARY_BYTES} bytes.`);
   }
   const token = resolveToken(config);
-  const boundary = "mcp_drive_binary_boundary";
   const cleanTargetId = targetFileId?.trim();
-  let uploadUrl = `${DRIVE_UPLOAD_BASE}?uploadType=multipart&fields=id,name,webViewLink`;
-  let method: "POST" | "PATCH" = "POST";
+  const cleanTargetMime = targetMimeType?.trim();
+  if (cleanTargetId && cleanTargetMime) {
+    const existing = await driveFetch<{ id: string; name?: string; mimeType?: string }>(
+      `/files/${encodeURIComponent(cleanTargetId)}?fields=id,name,mimeType`,
+      config,
+    );
+    if (existing.mimeType !== cleanTargetMime) {
+      const existingMimeLabel = existing.mimeType ?? "unknown";
+      const targetLabel = existing.name ?? cleanTargetId;
+      throw new ValidationError(
+        `Không thể đổi mimeType của "${targetLabel}" (${existingMimeLabel}) sang "${cleanTargetMime}" khi ghi đè targetFileId — hãy bỏ convertToGoogleSheet để giữ định dạng gốc hoặc bỏ targetFileId để tạo Google Sheet mới.`,
+      );
+    }
+  }
   const metadataObj: Record<string, unknown> = {};
   if (name?.trim()) {
     metadataObj.name = name.trim();
   }
+  if (cleanTargetMime) {
+    metadataObj.mimeType = cleanTargetMime;
+  }
+  let baseEndpoint = DRIVE_UPLOAD_BASE;
+  let method: "POST" | "PATCH" = "POST";
   if (cleanTargetId) {
-    uploadUrl = `${DRIVE_UPLOAD_BASE}/${encodeURIComponent(cleanTargetId)}?uploadType=multipart&fields=id,name,webViewLink`;
+    baseEndpoint = `${DRIVE_UPLOAD_BASE}/${encodeURIComponent(cleanTargetId)}`;
     method = "PATCH";
   } else if (folderId) {
     metadataObj.parents = [folderId];
   }
+  if (buffer.length > RESUMABLE_UPLOAD_THRESHOLD_BYTES) {
+    return uploadResumableBinaryFile({
+      token,
+      uploadPath: `${baseEndpoint}?uploadType=resumable&fields=id,name,webViewLink`,
+      method,
+      metadataObj,
+      mimeType,
+      buffer,
+    });
+  }
+  const boundary = "mcp_drive_binary_boundary";
+  const uploadUrl = `${baseEndpoint}?uploadType=multipart&fields=id,name,webViewLink`;
   const metadata = JSON.stringify(metadataObj);
 
   const headerPart = Buffer.from(
@@ -176,4 +249,52 @@ export async function uploadBinaryFile(params: UploadBinaryFileParams): Promise<
     throw new Error(`Google Drive API trả lỗi ${res.status} ${res.statusText}: ${errBody.slice(0, 300)}`);
   }
   return (await res.json()) as UploadedDriveFile;
+}
+
+export async function createDriveFolder(params: {
+  name: string;
+  parentFolderId?: string;
+  config: GoogleDriveConnectionConfig | undefined;
+}): Promise<UploadedDriveFile> {
+  const cleanName = params.name.trim();
+  if (!cleanName) throw new ValidationError("Tên folder không được để trống.");
+  const body: Record<string, unknown> = {
+    name: cleanName,
+    mimeType: DRIVE_FOLDER_MIME,
+  };
+  if (params.parentFolderId?.trim()) {
+    body.parents = [params.parentFolderId.trim()];
+  }
+  return driveFetch<UploadedDriveFile>("/files?fields=id,name,webViewLink", params.config, {
+    method: "POST",
+    body: JSON.stringify(body),
+  });
+}
+
+export async function moveDriveFile(params: {
+  fileId: string;
+  targetFolderId: string;
+  newName?: string;
+  config: GoogleDriveConnectionConfig | undefined;
+}): Promise<UploadedDriveFile & { parents?: string[] }> {
+  const current = await driveFetch<{ id: string; parents?: string[] }>(
+    `/files/${encodeURIComponent(params.fileId)}?fields=id,parents`,
+    params.config,
+  );
+  const query = new URLSearchParams({
+    addParents: params.targetFolderId.trim(),
+    fields: "id,name,parents,webViewLink",
+  });
+  if (current.parents && current.parents.length > 0) {
+    query.set("removeParents", current.parents.join(","));
+  }
+  const patchBody: Record<string, unknown> = {};
+  if (params.newName?.trim()) {
+    patchBody.name = params.newName.trim();
+  }
+  return driveFetch<UploadedDriveFile & { parents?: string[] }>(
+    `/files/${encodeURIComponent(params.fileId)}?${query}`,
+    params.config,
+    { method: "PATCH", body: JSON.stringify(patchBody) },
+  );
 }

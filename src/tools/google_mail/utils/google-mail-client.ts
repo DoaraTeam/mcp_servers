@@ -57,3 +57,73 @@ export function decodeBase64Url(data: string): string {
 export function encodeBase64Url(data: string): string {
   return Buffer.from(data, "utf-8").toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
 }
+
+export interface MailAttachmentPayload {
+  filename: string;
+  mimeType: string;
+  content: Buffer;
+}
+
+export interface BuildRawMimeEmailParams {
+  to: string;
+  subject: string;
+  body: string;
+  cc?: string;
+  bcc?: string;
+  inReplyTo?: string;
+  encodeHeader: (value: string) => string;
+  attachments?: readonly MailAttachmentPayload[];
+}
+
+function wrapBase64(buf: Buffer): string {
+  const raw = buf.toString("base64");
+  const lines: string[] = [];
+  for (let i = 0; i < raw.length; i += 76) {
+    lines.push(raw.slice(i, i + 76));
+  }
+  return lines.join("\r\n");
+}
+
+export function buildRawMimeEmail(params: BuildRawMimeEmailParams): string {
+  const baseHeaders = [
+    `To: ${params.to}`,
+    ...(params.cc ? [`Cc: ${params.cc}`] : []),
+    ...(params.bcc ? [`Bcc: ${params.bcc}`] : []),
+    ...(params.inReplyTo ? [`In-Reply-To: ${params.inReplyTo}`, `References: ${params.inReplyTo}`] : []),
+    `Subject: ${params.encodeHeader(params.subject)}`,
+    "MIME-Version: 1.0",
+  ];
+  const attachments = params.attachments ?? [];
+  if (attachments.length === 0) {
+    return [
+      ...baseHeaders,
+      "Content-Type: text/plain; charset=UTF-8",
+      "",
+      params.body,
+    ].join("\r\n");
+  }
+  const boundary = `mcp_mail_${Date.now().toString(36)}`;
+  const parts: string[] = [
+    ...baseHeaders,
+    `Content-Type: multipart/mixed; boundary="${boundary}"`,
+    "",
+    `--${boundary}`,
+    "Content-Type: text/plain; charset=UTF-8",
+    "Content-Transfer-Encoding: 8bit",
+    "",
+    params.body,
+  ];
+  for (const att of attachments) {
+    const encodedName = params.encodeHeader(att.filename);
+    parts.push(
+      `--${boundary}`,
+      `Content-Type: ${att.mimeType}; name="${encodedName}"`,
+      `Content-Disposition: attachment; filename="${encodedName}"`,
+      "Content-Transfer-Encoding: base64",
+      "",
+      wrapBase64(att.content),
+    );
+  }
+  parts.push(`--${boundary}--`);
+  return parts.join("\r\n");
+}

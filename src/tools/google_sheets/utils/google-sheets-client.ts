@@ -1,4 +1,4 @@
-import { AuthenticationError, NotFoundError } from "@/core/errors.js";
+import { AuthenticationError, NotFoundError, ValidationError } from "@/core/errors.js";
 import {
   quoteA1SheetName,
   type BatchRangeSlice,
@@ -78,6 +78,239 @@ export interface BatchUpdateValuesApiResult {
   totalUpdatedRows?: number;
   totalUpdatedColumns?: number;
   totalUpdatedCells?: number;
+}
+
+export interface EnsureGridCapacityResult {
+  sheetId: number;
+  title: string;
+  expandedRows: number;
+  expandedCols: number;
+  createdSheet: boolean;
+}
+
+export interface SheetTabSummary {
+  sheetId: number;
+  title: string;
+  rowCount: number;
+  columnCount: number;
+  frozenRowCount: number;
+}
+
+interface BatchUpdateSpreadsheetResponse {
+  replies?: Array<{
+    addSheet?: { properties?: SheetMetadataEntry["properties"] };
+    addChart?: { chart?: { chartId?: number; spec?: { title?: string } } };
+  }>;
+}
+
+export async function fetchSpreadsheetTabsMeta(
+  spreadsheetId: string,
+  config: GoogleSheetsConnectionConfig | undefined,
+): Promise<SpreadsheetOverviewResponse> {
+  return sheetsFetch<SpreadsheetOverviewResponse>(
+    `/${spreadsheetId}?fields=properties.title,sheets.properties(sheetId,title,index,gridProperties)`,
+    config,
+  );
+}
+
+export async function addSheetTab(params: {
+  spreadsheetId: string;
+  title: string;
+  rowCount?: number;
+  columnCount?: number;
+  frozenRowCount?: number;
+  ignoreIfExists?: boolean;
+  config: GoogleSheetsConnectionConfig | undefined;
+}): Promise<SheetTabSummary & { alreadyExists: boolean }> {
+  const cleanTitle = params.title.trim();
+  if (!cleanTitle) throw new ValidationError("Tên tab mới không được để trống.");
+  const meta = await fetchSpreadsheetTabsMeta(params.spreadsheetId, params.config);
+  const existing = meta.sheets.find(
+    (s) => s.properties.title.toLowerCase() === cleanTitle.toLowerCase(),
+  );
+  if (existing) {
+    if (!params.ignoreIfExists) {
+      throw new ValidationError(
+        `Tab "${existing.properties.title}" đã tồn tại trong spreadsheet ${params.spreadsheetId}.`,
+      );
+    }
+    return {
+      sheetId: existing.properties.sheetId,
+      title: existing.properties.title,
+      rowCount: existing.properties.gridProperties?.rowCount ?? 1000,
+      columnCount: existing.properties.gridProperties?.columnCount ?? 26,
+      frozenRowCount: existing.properties.gridProperties?.frozenRowCount ?? 0,
+      alreadyExists: true,
+    };
+  }
+
+  const defaultRows = Math.max(100, params.rowCount ?? 1000);
+  const defaultCols = Math.max(10, params.columnCount ?? 26);
+  const gridProperties: Record<string, number> = {
+    rowCount: defaultRows,
+    columnCount: defaultCols,
+  };
+  if (params.frozenRowCount && params.frozenRowCount > 0) {
+    gridProperties.frozenRowCount = params.frozenRowCount;
+  }
+  const res = await sheetsFetch<BatchUpdateSpreadsheetResponse>(
+    `/${params.spreadsheetId}:batchUpdate`,
+    params.config,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        requests: [{ addSheet: { properties: { title: cleanTitle, gridProperties } } }],
+      }),
+    },
+  );
+  const createdProps = res.replies?.[0]?.addSheet?.properties;
+  if (!createdProps) {
+    throw new Error(`Google Sheets API không trả về thông tin tab "${cleanTitle}" vừa tạo.`);
+  }
+  return {
+    sheetId: createdProps.sheetId,
+    title: createdProps.title,
+    rowCount: createdProps.gridProperties?.rowCount ?? defaultRows,
+    columnCount: createdProps.gridProperties?.columnCount ?? defaultCols,
+    frozenRowCount: createdProps.gridProperties?.frozenRowCount ?? 0,
+    alreadyExists: false,
+  };
+}
+
+export async function deleteSheetTab(params: {
+  spreadsheetId: string;
+  sheetName?: string;
+  sheetId?: number;
+  config: GoogleSheetsConnectionConfig | undefined;
+}): Promise<{ deletedSheetId: number; deletedTitle: string }> {
+  const meta = await fetchSpreadsheetTabsMeta(params.spreadsheetId, params.config);
+  let target: SheetMetadataEntry | undefined;
+  if (params.sheetId !== undefined) {
+    target = meta.sheets.find((s) => s.properties.sheetId === params.sheetId);
+  } else if (params.sheetName?.trim()) {
+    const cleanName = params.sheetName.trim().toLowerCase();
+    target = meta.sheets.find((s) => s.properties.title.toLowerCase() === cleanName);
+  }
+  if (!target) {
+    throw new NotFoundError(
+      `Tab "${params.sheetName ?? params.sheetId ?? ""}" trong spreadsheet ${params.spreadsheetId}`,
+    );
+  }
+  if (meta.sheets.length <= 1) {
+    throw new ValidationError("Không thể xóa tab duy nhất còn lại trong spreadsheet.");
+  }
+  await sheetsFetch(`/${params.spreadsheetId}:batchUpdate`, params.config, {
+    method: "POST",
+    body: JSON.stringify({ requests: [{ deleteSheet: { sheetId: target.properties.sheetId } }] }),
+  });
+  return {
+    deletedSheetId: target.properties.sheetId,
+    deletedTitle: target.properties.title,
+  };
+}
+
+export async function clearSheetValues(
+  spreadsheetId: string,
+  range: string,
+  config: GoogleSheetsConnectionConfig | undefined,
+): Promise<{ clearedRange: string }> {
+  const res = await sheetsFetch<{ clearedRange?: string }>(
+    `/${spreadsheetId}/values/${encodeURIComponent(range)}:clear`,
+    config,
+    { method: "POST", body: JSON.stringify({}) },
+  );
+  return { clearedRange: res.clearedRange ?? range };
+}
+
+export async function ensureSheetTabAndGridCapacity(params: {
+  spreadsheetId: string;
+  sheetName?: string;
+  sheetId?: number;
+  neededRows: number;
+  neededCols: number;
+  createIfMissing?: boolean;
+  config: GoogleSheetsConnectionConfig | undefined;
+}): Promise<EnsureGridCapacityResult> {
+  const meta = await fetchSpreadsheetTabsMeta(params.spreadsheetId, params.config);
+  let target: SheetMetadataEntry | undefined;
+  if (params.sheetId !== undefined) {
+    target = meta.sheets.find((s) => s.properties.sheetId === params.sheetId);
+  } else if (params.sheetName?.trim()) {
+    const expected = params.sheetName.trim().toLowerCase();
+    target = meta.sheets.find((s) => s.properties.title.toLowerCase() === expected);
+  } else {
+    target = meta.sheets[0];
+  }
+
+  if (!target) {
+    if (params.createIfMissing && params.sheetName?.trim()) {
+      const created = await addSheetTab({
+        spreadsheetId: params.spreadsheetId,
+        title: params.sheetName.trim(),
+        rowCount: Math.max(1000, params.neededRows),
+        columnCount: Math.max(26, params.neededCols),
+        ignoreIfExists: true,
+        config: params.config,
+      });
+      return {
+        sheetId: created.sheetId,
+        title: created.title,
+        expandedRows: 0,
+        expandedCols: 0,
+        createdSheet: !created.alreadyExists,
+      };
+    }
+    const available = meta.sheets.map((s) => `"${s.properties.title}"`).join(", ");
+    throw new NotFoundError(
+      `Tab "${params.sheetName ?? params.sheetId}" (hiện có: ${available || "không có"}). Dùng create_sheet_tab hoặc truyền createSheetIfMissing=true.`,
+    );
+  }
+
+  const curRows = target.properties.gridProperties?.rowCount ?? 1000;
+  const curCols = target.properties.gridProperties?.columnCount ?? 26;
+  const addRows = Math.max(0, params.neededRows - curRows);
+  const addCols = Math.max(0, params.neededCols - curCols);
+  const requests: Record<string, unknown>[] = [];
+  if (addRows > 0) {
+    requests.push({
+      appendDimension: { sheetId: target.properties.sheetId, dimension: "ROWS", length: addRows },
+    });
+  }
+  if (addCols > 0) {
+    requests.push({
+      appendDimension: { sheetId: target.properties.sheetId, dimension: "COLUMNS", length: addCols },
+    });
+  }
+  if (requests.length > 0) {
+    await applyPostWriteRequests(params.spreadsheetId, requests, params.config);
+  }
+  return {
+    sheetId: target.properties.sheetId,
+    title: target.properties.title,
+    expandedRows: addRows,
+    expandedCols: addCols,
+    createdSheet: false,
+  };
+}
+
+export async function addEmbeddedChartsBatch(
+  spreadsheetId: string,
+  addChartRequests: Record<string, unknown>[],
+  config: GoogleSheetsConnectionConfig | undefined,
+): Promise<{ chartId: number; title?: string }[]> {
+  if (addChartRequests.length === 0) return [];
+  const res = await sheetsFetch<BatchUpdateSpreadsheetResponse>(
+    `/${spreadsheetId}:batchUpdate`,
+    config,
+    {
+      method: "POST",
+      body: JSON.stringify({ requests: addChartRequests.map((chart) => ({ addChart: { chart } })) }),
+    },
+  );
+  return (res.replies ?? [])
+    .map((reply) => reply.addChart?.chart)
+    .filter((c): c is { chartId: number; spec?: { title?: string } } => typeof c?.chartId === "number")
+    .map((c) => ({ chartId: c.chartId, ...(c.spec?.title ? { title: c.spec.title } : {}) }));
 }
 
 export async function fetchSheetOverviewGrid(

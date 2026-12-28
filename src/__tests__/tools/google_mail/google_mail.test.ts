@@ -379,4 +379,37 @@ describe("email attachment metadata & download_email_attachment_to_artifacts (AC
     expect(res.isError).toBe(true);
     expect(res.content[0].text).toContain("a.pdf");
   });
+
+  it("sends multipart/mixed email with attachments, bcc, threadId, and inReplyTo", async () => {
+    const turnDir = path.join(tmpArtifactsDir, "turn-send-att");
+    fs.mkdirSync(turnDir, { recursive: true });
+    fs.writeFileSync(path.join(turnDir, "report.csv"), "a,b\n1,2\n", "utf8");
+    mockGmailFetch.mockResolvedValueOnce({ id: "sent-att-1" });
+
+    const { tools } = registerAndCapture();
+    const res = await tools.get("send_email")!(
+      {
+        to: "a@x.com",
+        bcc: "audit@x.com",
+        threadId: "thr-99",
+        inReplyTo: "<msg-1@x.com>",
+        subject: "Báo cáo",
+        body: "Xem file đính kèm.",
+        turnId: "turn-send-att",
+        attachments: [{ filePath: "report.csv", filename: "bao_cao.csv" }],
+      },
+      EXTRA,
+    );
+
+    expect(res.isError).toBeUndefined();
+    expect(res.content[0].text).toContain("đính kèm 1 tệp");
+    const [, , init] = mockGmailFetch.mock.calls[0]!;
+    const reqBody = JSON.parse(String(init.body)) as { raw: string; threadId: string };
+    expect(reqBody.threadId).toBe("thr-99");
+    const mime = Buffer.from(reqBody.raw.replace(/-/g, "+").replace(/_/g, "/"), "base64").toString("utf8");
+    expect(mime).toContain("Bcc: audit@x.com");
+    expect(mime).toContain("In-Reply-To: <msg-1@x.com>");
+    expect(mime).toContain("multipart/mixed;");
+    expect(mime).toContain('filename="bao_cao.csv"');
+  });
 });

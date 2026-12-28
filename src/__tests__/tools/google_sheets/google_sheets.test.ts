@@ -8,6 +8,11 @@ const mockInsertRowsBeforeIndex = vi.hoisted(() => vi.fn());
 const mockBatchUpdateRanges = vi.hoisted(() => vi.fn());
 const mockReadRowsFormulas = vi.hoisted(() => vi.fn());
 const mockApplyPostWriteRequests = vi.hoisted(() => vi.fn());
+const mockEnsureSheetTabAndGridCapacity = vi.hoisted(() => vi.fn());
+const mockAddSheetTab = vi.hoisted(() => vi.fn());
+const mockDeleteSheetTab = vi.hoisted(() => vi.fn());
+const mockClearSheetValues = vi.hoisted(() => vi.fn());
+const mockAddEmbeddedChartsBatch = vi.hoisted(() => vi.fn());
 const mockReadTurnJsonFile = vi.hoisted(() => vi.fn());
 
 vi.mock("@/core/mcp-auth-client.js", () => ({
@@ -21,6 +26,11 @@ vi.mock("@/tools/google_sheets/utils/google-sheets-client.js", () => ({
   batchUpdateRanges: mockBatchUpdateRanges,
   readRowsFormulas: mockReadRowsFormulas,
   applyPostWriteRequests: mockApplyPostWriteRequests,
+  ensureSheetTabAndGridCapacity: mockEnsureSheetTabAndGridCapacity,
+  addSheetTab: mockAddSheetTab,
+  deleteSheetTab: mockDeleteSheetTab,
+  clearSheetValues: mockClearSheetValues,
+  addEmbeddedChartsBatch: mockAddEmbeddedChartsBatch,
 }));
 
 vi.mock("@/core/turn-artifacts.js", () => ({
@@ -55,6 +65,13 @@ beforeEach(() => {
   mockGetAuthContextByProvider.mockResolvedValue({ access_token: "at-abc" });
   mockReadRowsFormulas.mockResolvedValue([]);
   mockApplyPostWriteRequests.mockResolvedValue(undefined);
+  mockEnsureSheetTabAndGridCapacity.mockResolvedValue({
+    sheetId: 0,
+    title: "Sheet1",
+    expandedRows: 0,
+    expandedCols: 0,
+    createdSheet: false,
+  });
 });
 
 describe("get_spreadsheet_info", () => {
@@ -575,5 +592,219 @@ describe("get_sheet_structure & batch_update_values", () => {
     expect(hugeErr.code).toBe("VALIDATION_ERROR");
     expect(hugeErr.message).toContain("5,001,000 ô");
     expect(mockBatchUpdateRanges).not.toHaveBeenCalled();
+  });
+});
+
+describe("grid auto-expand, tab lifecycle, clear range & add_chart", () => {
+  it("expands grid via ensureSheetTabAndGridCapacity before batch_update_values writes 5808 rows", async () => {
+    const hugeRows = Array.from({ length: 5808 }, (_, i) => Array.from({ length: 32 }, () => `c-${i}`));
+    mockReadTurnJsonFile.mockResolvedValueOnce(hugeRows);
+    mockEnsureSheetTabAndGridCapacity.mockResolvedValueOnce({
+      sheetId: 35,
+      title: "BOM",
+      expandedRows: 4246,
+      expandedCols: 6,
+      createdSheet: true,
+    });
+    mockBatchUpdateRanges.mockResolvedValue({ totalUpdatedRows: 5808, totalUpdatedColumns: 32, totalUpdatedCells: 185856 });
+
+    const { tools } = registerAndCapture();
+    const res = await tools.get("batch_update_values")!(
+      {
+        spreadsheetId: "ss-1",
+        sheetName: "BOM",
+        startRow: 1,
+        payloadFilePath: "bom_clean_matrix.json",
+        turnId: "t-bom",
+        createSheetIfMissing: true,
+        formatHeaderRow: true,
+        freezeHeaderRow: true,
+      },
+      EXTRA,
+    );
+
+    expect(mockEnsureSheetTabAndGridCapacity).toHaveBeenCalledWith(
+      expect.objectContaining({ sheetName: "BOM", neededRows: 5808, neededCols: 32, createIfMissing: true }),
+    );
+    expect(mockApplyPostWriteRequests).toHaveBeenCalled();
+    const body = JSON.parse(res.content[0].text);
+    expect(body.createdSheet).toBe(true);
+    expect(body.expandedRows).toBe(4246);
+    expect(body.expandedCols).toBe(6);
+  });
+
+  it("supports create_sheet_tab, clear_sheet_range, delete_sheet_tab, and batch add_chart", async () => {
+    mockAddSheetTab.mockResolvedValueOnce({ sheetId: 99, title: "Biểu đồ", rowCount: 1000, columnCount: 26, frozenRowCount: 1, alreadyExists: false });
+    mockClearSheetValues.mockResolvedValueOnce({ clearedRange: "'BOM'!A2:Z100" });
+    mockDeleteSheetTab.mockResolvedValueOnce({ deletedSheetId: 99, deletedTitle: "Biểu đồ" });
+    mockEnsureSheetTabAndGridCapacity
+      .mockResolvedValueOnce({ sheetId: 99, title: "Biểu đồ", expandedRows: 0, expandedCols: 0, createdSheet: false })
+      .mockResolvedValueOnce({ sheetId: 99, title: "Biểu đồ", expandedRows: 0, expandedCols: 0, createdSheet: false });
+    mockAddEmbeddedChartsBatch.mockResolvedValueOnce([{ chartId: 700, title: "Top 10 KH" }]);
+
+    const { tools } = registerAndCapture();
+    expect(JSON.parse((await tools.get("create_sheet_tab")!({ spreadsheetId: "ss-1", title: "Biểu đồ", frozenRowCount: 1 }, EXTRA)).content[0].text).sheetId).toBe(99);
+    expect(JSON.parse((await tools.get("clear_sheet_range")!({ spreadsheetId: "ss-1", range: "'BOM'!A2:Z100" }, EXTRA)).content[0].text).clearedRange).toBe("'BOM'!A2:Z100");
+    expect(JSON.parse((await tools.get("delete_sheet_tab")!({ spreadsheetId: "ss-1", sheetName: "Biểu đồ" }, EXTRA)).content[0].text).deletedSheetId).toBe(99);
+
+    const chartRes = await tools.get("add_chart")!(
+      {
+        spreadsheetId: "ss-1",
+        createTargetSheetIfMissing: true,
+        charts: [
+          { title: "Top 10 KH", chartType: "BAR", domainRange: "'Biểu đồ'!A5:A15", seriesRanges: ["'Biểu đồ'!B5:B15"], anchorCell: "E4" },
+        ],
+      },
+      EXTRA,
+    );
+    expect(JSON.parse(chartRes.content[0].text).chartsCreated).toEqual([{ chartId: 700, title: "Top 10 KH" }]);
+  });
+
+  it("prefixes quoted sheetName onto bare A1 range in batch_update_values so it never overwrites the first tab", async () => {
+    mockEnsureSheetTabAndGridCapacity.mockResolvedValueOnce({
+      sheetId: 1234,
+      title: "thống kê 3",
+      expandedRows: 0,
+      expandedCols: 0,
+      createdSheet: true,
+    });
+    mockBatchUpdateRanges.mockResolvedValueOnce({
+      totalUpdatedRows: 2,
+      totalUpdatedColumns: 2,
+      totalUpdatedCells: 4,
+    });
+
+    const { tools } = registerAndCapture();
+    await tools.get("batch_update_values")!(
+      {
+        spreadsheetId: "ss-1",
+        sheetName: "thống kê 3",
+        range: "A1",
+        startRow: 1,
+        createSheetIfMissing: true,
+        values: [
+          ["Nhóm", "Số lượng"],
+          ["A", 10],
+        ],
+      },
+      EXTRA,
+    );
+
+    expect(mockBatchUpdateRanges).toHaveBeenCalledWith(
+      "ss-1",
+      [
+        {
+          range: "'thống kê 3'!A1",
+          values: [
+            ["Nhóm", "Số lượng"],
+            ["A", 10],
+          ],
+        },
+      ],
+      "USER_ENTERED",
+      { access_token: "at-abc" },
+    );
+  });
+
+  it("creates tab, writes data, and attaches embedded native charts in a single batch_update_values call", async () => {
+    mockEnsureSheetTabAndGridCapacity
+      .mockResolvedValueOnce({
+        sheetId: 2026,
+        title: "thống kê E2E",
+        expandedRows: 0,
+        expandedCols: 0,
+        createdSheet: true,
+      })
+      .mockResolvedValueOnce({
+        sheetId: 2026,
+        title: "thống kê E2E",
+        expandedRows: 0,
+        expandedCols: 0,
+        createdSheet: false,
+      });
+    mockBatchUpdateRanges.mockResolvedValueOnce({
+      totalUpdatedRows: 3,
+      totalUpdatedColumns: 2,
+      totalUpdatedCells: 6,
+    });
+    mockAddEmbeddedChartsBatch.mockResolvedValueOnce([
+      { chartId: 888, title: "Doanh thu theo kênh" },
+    ]);
+
+    const { tools } = registerAndCapture();
+    const res = await tools.get("batch_update_values")!(
+      {
+        spreadsheetId: "ss-1",
+        sheetName: "thống kê E2E",
+        range: "A1",
+        startRow: 1,
+        createSheetIfMissing: true,
+        formatHeaderRow: true,
+        values: [
+          ["Kênh", "Doanh thu"],
+          ["Shopee", 1200000],
+          ["Lazada", 800000],
+        ],
+        charts: [
+          {
+            title: "Doanh thu theo kênh",
+            chartType: "COLUMN",
+            domainRange: "A1:A3",
+            seriesRanges: ["B1:B3"],
+            anchorCell: "D2",
+          },
+        ],
+      },
+      EXTRA,
+    );
+
+    expect(mockBatchUpdateRanges).toHaveBeenCalledWith(
+      "ss-1",
+      [
+        {
+          range: "'thống kê E2E'!A1",
+          values: [
+            ["Kênh", "Doanh thu"],
+            ["Shopee", 1200000],
+            ["Lazada", 800000],
+          ],
+        },
+      ],
+      "USER_ENTERED",
+      { access_token: "at-abc" },
+    );
+    expect(mockApplyPostWriteRequests).toHaveBeenCalledTimes(1);
+    expect(mockAddEmbeddedChartsBatch).toHaveBeenCalledWith(
+      "ss-1",
+      [
+        expect.objectContaining({
+          spec: expect.objectContaining({
+            title: "Doanh thu theo kênh",
+            basicChart: expect.objectContaining({
+              chartType: "COLUMN",
+              domains: [
+                {
+                  domain: {
+                    sourceRange: {
+                      sources: [{ sheetId: 2026, startRowIndex: 0, endRowIndex: 3, startColumnIndex: 0, endColumnIndex: 1 }],
+                    },
+                  },
+                },
+              ],
+            }),
+          }),
+          position: expect.objectContaining({
+            overlayPosition: expect.objectContaining({
+              anchorCell: { sheetId: 2026, rowIndex: 1, columnIndex: 3 },
+            }),
+          }),
+        }),
+      ],
+      { access_token: "at-abc" },
+    );
+
+    const parsed = JSON.parse(res.content[0].text);
+    expect(parsed.createdSheet).toBe(true);
+    expect(parsed.chartsCreated).toEqual([{ chartId: 888, title: "Doanh thu theo kênh" }]);
   });
 });

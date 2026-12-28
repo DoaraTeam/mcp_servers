@@ -59,6 +59,26 @@ export interface BatchRangeSlice {
   values: CellMatrixValue[][];
 }
 
+export interface ParsedA1Range {
+  sheetName?: string;
+  startRowIndex: number;
+  endRowIndex: number;
+  startColumnIndex: number;
+  endColumnIndex: number;
+}
+
+export interface ParsedA1CellAnchor {
+  sheetName?: string;
+  rowIndex: number;
+  columnIndex: number;
+}
+
+export interface NeededGridDimensions {
+  sheetName?: string;
+  neededRows: number;
+  neededCols: number;
+}
+
 export interface SheetStructureOverview {
   spreadsheetId: string;
   spreadsheetTitle: string;
@@ -106,6 +126,105 @@ export function colLetterToIndex(letter: string): number {
   let idx = 0;
   for (let i = 0; i < upper.length; i++) idx = idx * 26 + (upper.charCodeAt(i) - 64);
   return idx - 1;
+}
+
+const A1_RANGE_PATTERN =
+  /^(?:(?:'((?:[^']|'')+)'|([^'!]+))!)?\$?([A-Za-z]{1,3})\$?(\d+)(?::\$?([A-Za-z]{1,3})\$?(\d+))?$/;
+const A1_CELL_PATTERN =
+  /^(?:(?:'((?:[^']|'')+)'|([^'!]+))!)?\$?([A-Za-z]{1,3})\$?(\d+)$/;
+
+function extractParsedSheetName(
+  quotedName?: string,
+  plainName?: string,
+): string | undefined {
+  if (quotedName !== undefined) {
+    return quotedName.replace(/''/g, "'").trim() || undefined;
+  }
+  if (plainName !== undefined) {
+    return plainName.trim() || undefined;
+  }
+  return undefined;
+}
+
+export function parseA1RangeToGrid(
+  rawRange: string,
+  fallbackSheetName?: string,
+): ParsedA1Range {
+  const match = A1_RANGE_PATTERN.exec(rawRange.trim());
+  if (!match) {
+    throw new ValidationError(
+      `Range A1 "${rawRange}" không hợp lệ (cần dạng 'Tab'!A1:B10 hoặc A1:B10).`,
+    );
+  }
+  const sheetName =
+    extractParsedSheetName(match[1], match[2]) ?? fallbackSheetName?.trim();
+  const col1 = colLetterToIndex(match[3]!);
+  const row1 = Number(match[4]) - 1;
+  const col2 = match[5] ? colLetterToIndex(match[5]) : col1;
+  const row2 = match[6] ? Number(match[6]) - 1 : row1;
+  if (row1 < 0 || row2 < row1 || col2 < col1) {
+    throw new ValidationError(`Range A1 "${rawRange}" có tọa độ đảo ngược hoặc < 1.`);
+  }
+  return {
+    ...(sheetName ? { sheetName } : {}),
+    startRowIndex: row1,
+    endRowIndex: row2 + 1,
+    startColumnIndex: col1,
+    endColumnIndex: col2 + 1,
+  };
+}
+
+export function parseA1CellAnchor(rawCell: string): ParsedA1CellAnchor {
+  const match = A1_CELL_PATTERN.exec(rawCell.trim());
+  if (!match) {
+    throw new ValidationError(
+      `Tọa độ neo "${rawCell}" không hợp lệ (cần dạng E2 hoặc 'Biểu đồ'!A20).`,
+    );
+  }
+  const sheetName = extractParsedSheetName(match[1], match[2]);
+  const columnIndex = colLetterToIndex(match[3]!);
+  const rowIndex = Number(match[4]) - 1;
+  if (rowIndex < 0) {
+    throw new ValidationError(`Tọa độ neo "${rawCell}" phải có dòng >= 1.`);
+  }
+  return { ...(sheetName ? { sheetName } : {}), rowIndex, columnIndex };
+}
+
+export function computeNeededGridDimensions(params: {
+  sheetName?: string;
+  range?: string;
+  startRow: number;
+  matrixRowCount: number;
+  matrixColCount: number;
+  writableColumns?: string[];
+  insertBeforeRow?: number;
+}): NeededGridDimensions {
+  let targetSheetName = params.sheetName?.trim() || undefined;
+  let anchorStartRow = params.startRow;
+  let anchorStartColIndex = 0;
+  if (params.range?.trim() && (!params.writableColumns || params.writableColumns.length === 0)) {
+    const parsedPrefix = /^([^!]+)!(\$?[A-Za-z]{1,3}\$?\d+)/.exec(params.range.trim());
+    const cellPart = parsedPrefix ? parsedPrefix[2]! : params.range.trim();
+    const rawTab = parsedPrefix
+      ? parsedPrefix[1]!.replace(/^'(.*)'$/, "$1").replace(/''/g, "'")
+      : undefined;
+    if (!targetSheetName && rawTab) targetSheetName = rawTab;
+    const startCellMatch = /^\$?([A-Za-z]{1,3})\$?(\d+)/.exec(cellPart);
+    if (startCellMatch) {
+      anchorStartColIndex = colLetterToIndex(startCellMatch[1]!);
+      anchorStartRow = Math.max(anchorStartRow, Number(startCellMatch[2]));
+    }
+  }
+  let neededCols = anchorStartColIndex + Math.max(1, params.matrixColCount);
+  if (params.writableColumns && params.writableColumns.length > 0) {
+    const maxColIdx = Math.max(...params.writableColumns.map(colLetterToIndex));
+    neededCols = Math.max(neededCols, maxColIdx + 1);
+  }
+  // Nếu có insertBeforeRow, insertDimension sẽ tự nới thêm dòng; chỉ cần lưới hiện tại chứa tới dòng chèn.
+  const neededRows = params.insertBeforeRow
+    ? Math.max(params.insertBeforeRow, anchorStartRow)
+    : anchorStartRow + Math.max(1, params.matrixRowCount) - 1;
+  return { ...(targetSheetName ? { sheetName: targetSheetName } : {}), neededRows, neededCols };
 }
 
 function cellDisplayValue(cell?: GridCellData): CellMatrixValue {

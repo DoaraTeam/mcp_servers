@@ -3,9 +3,11 @@ import * as path from "node:path";
 import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import {
+  createDriveFolder,
   driveFetch,
   driveFetchBuffer,
   driveFetchText,
+  moveDriveFile,
   uploadBinaryFile,
   uploadTextFile,
   type GoogleDriveConnectionConfig,
@@ -15,6 +17,7 @@ import {
   sanitizeArtifactFilename,
   sanitizeTurnId,
 } from "@/core/turn-artifacts.js";
+import { inspectXlsxBuffer } from "@/tools/compute/utils/xlsx-manifest-inspector.js";
 import { ValidationError, withErrorHandling } from "@/core/errors.js";
 import { withAuthContext } from "@/core/with-auth-context.js";
 
@@ -22,6 +25,7 @@ const PROVIDER = "google_drive";
 const GOOGLE_NATIVE_PREFIX = "application/vnd.google-apps.";
 const GOOGLE_SHEETS_MIME = "application/vnd.google-apps.spreadsheet";
 const XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+const CONVERTIBLE_SHEET_EXTS = new Set([".xlsx", ".xls", ".csv", ".tsv", ".ods"]);
 // Giới hạn để tránh tràn context LLM — file lớn hơn chỉ trả metadata + link.
 const MAX_CONTENT_CHARS = 100_000;
 
@@ -149,7 +153,7 @@ export function registerGoogleDriveTools(server: McpServer) {
     "download_drive_file_to_artifacts",
     {
       description:
-        "Tải file .xlsx / .csv (tối đa 10MB, gồm cả file nhị phân) từ Google Drive thẳng về /tmp/artifacts/{turnId}/ để compute.run_python đọc mà không đẩy nội dung thô làm tràn context LLM.",
+        "Tải file .xlsx / .csv (tối đa 25MB, gồm cả file nhị phân) từ Google Drive thẳng về /tmp/artifacts/{turnId}/ để compute.run_python đọc mà không đẩy nội dung thô làm tràn context LLM.",
       inputSchema: {
         fileId: z.string().describe("ID file trên Google Drive"),
         turnId: z.string().describe("Turn ID để lưu vào đúng /tmp/artifacts/{turnId}/"),
@@ -174,18 +178,25 @@ export function registerGoogleDriveTools(server: McpServer) {
           const targetPath = resolveSafeTurnFilePath(safeTurnId, safeName);
           const buffer = await driveFetchBuffer(downloadPath, config);
           await fs.promises.writeFile(targetPath, buffer);
+          const baseResult: Record<string, unknown> = {
+            status: "saved_to_artifacts",
+            turnId: safeTurnId,
+            filename: safeName,
+            containerPath: `/tmp/artifacts/${safeTurnId}/${safeName}`,
+            byteSize: buffer.length,
+            mimeType: isGoogleSheet ? XLSX_MIME : meta.mimeType,
+          };
+          if (isGoogleSheet || path.extname(safeName).toLowerCase() === ".xlsx") {
+            const xlsxMeta = inspectXlsxBuffer(buffer);
+            if (xlsxMeta.sheetNames && xlsxMeta.sheetNames.length > 0) {
+              baseResult.sheetNames = xlsxMeta.sheetNames;
+              if (xlsxMeta.rowCount !== undefined) baseResult.rowCount = xlsxMeta.rowCount;
+              if (xlsxMeta.columns?.length) baseResult.columns = xlsxMeta.columns;
+              if (xlsxMeta.imageCount) baseResult.imageCount = xlsxMeta.imageCount;
+            }
+          }
           return {
-            content: [{
-              type: "text" as const,
-              text: JSON.stringify({
-                status: "saved_to_artifacts",
-                turnId: safeTurnId,
-                filename: safeName,
-                containerPath: `/tmp/artifacts/${safeTurnId}/${safeName}`,
-                byteSize: buffer.length,
-                mimeType: isGoogleSheet ? XLSX_MIME : meta.mimeType,
-              }, null, 2),
-            }],
+            content: [{ type: "text" as const, text: JSON.stringify(baseResult, null, 2) }],
           };
         },
       ),
@@ -197,7 +208,7 @@ export function registerGoogleDriveTools(server: McpServer) {
     "upload_artifact_file",
     {
       description:
-        "Upload file kết quả (.csv, .xlsx, .docx...) từ /tmp/artifacts/{turnId}/ lên Google Drive. Truyền `targetFileId` để GHI ĐÈ nội dung trực tiếp lên file/link Drive có sẵn thay vì tạo bản mới. Trả về id và webViewLink.",
+        "Upload file kết quả (.csv, .xlsx, .png...) từ /tmp/artifacts/{turnId}/ lên Google Drive (tối đa 25MB). Bật `convertToGoogleSheet=true` để upload .xlsx/.csv thành Google Spreadsheet giữ nguyên format/màu/width/nhiều tab gốc. Truyền `targetFileId` để GHI ĐÈ trực tiếp lên link Drive có sẵn (giữ `convertToGoogleSheet=true` khi file đích vốn đã là Google Sheet; không bật nếu file đích là .xlsx/.csv thường).",
       inputSchema: {
         turnId: z.string().describe("Turn ID chứa file cần upload"),
         filePath: z.string().optional().describe("Tên hoặc containerPath của file trong /tmp/artifacts/{turnId}/"),
@@ -206,6 +217,7 @@ export function registerGoogleDriveTools(server: McpServer) {
         folderId: z.string().optional().describe("ID folder đích trên Google Drive"),
         targetFileId: z.string().optional().describe("ID file sẵn có trên Drive khi muốn ghi đè nội dung tại chỗ, giữ nguyên link cũ"),
         mimeType: z.string().optional().describe("MIME type (mặc định suy từ đuôi .csv / .xlsx)"),
+        convertToGoogleSheet: z.boolean().optional().describe("Convert file .xlsx/.csv sang Google Sheet native khi upload (hoặc cập nhật đè nếu targetFileId đã là Google Sheet)"),
       },
       annotations: { readOnlyHint: false, destructiveHint: true },
     },
@@ -222,6 +234,7 @@ export function registerGoogleDriveTools(server: McpServer) {
             folderId?: string;
             targetFileId?: string;
             mimeType?: string;
+            convertToGoogleSheet?: boolean;
           },
           config: GoogleDriveConnectionConfig | undefined,
         ) => {
@@ -234,15 +247,25 @@ export function registerGoogleDriveTools(server: McpServer) {
           const localPath = resolveSafeTurnFilePath(args.turnId, targetPath);
           const buffer = await fs.promises.readFile(localPath);
           const fallbackExtName = path.basename(localPath);
+          const ext = path.extname(fallbackExtName).toLowerCase();
+          if (args.convertToGoogleSheet && !CONVERTIBLE_SHEET_EXTS.has(ext)) {
+            throw new ValidationError(
+              `Chỉ file bảng tính (.xlsx, .xls, .csv, .tsv, .ods) mới bật được convertToGoogleSheet (nhận "${fallbackExtName}").`,
+            );
+          }
           let uploadName: string | undefined;
           if (args.driveFileName?.trim()) {
             uploadName = sanitizeArtifactFilename(args.driveFileName.trim());
           } else if (!args.targetFileId?.trim()) {
             uploadName = sanitizeArtifactFilename(fallbackExtName);
           }
-          const inferredMime =
-            args.mimeType?.trim() ||
-            (fallbackExtName.endsWith(".xlsx") ? XLSX_MIME : fallbackExtName.endsWith(".csv") ? "text/csv" : "application/octet-stream");
+          let inferredMime = args.mimeType?.trim();
+          if (!inferredMime) {
+            if (ext === ".xlsx") inferredMime = XLSX_MIME;
+            else if (ext === ".csv") inferredMime = "text/csv";
+            else if (ext === ".png") inferredMime = "image/png";
+            else inferredMime = "application/octet-stream";
+          }
           const uploaded = await uploadBinaryFile({
             name: uploadName,
             mimeType: inferredMime,
@@ -250,6 +273,7 @@ export function registerGoogleDriveTools(server: McpServer) {
             config,
             folderId: args.folderId,
             targetFileId: args.targetFileId,
+            targetMimeType: args.convertToGoogleSheet ? GOOGLE_SHEETS_MIME : undefined,
           });
           return { content: [{ type: "text" as const, text: JSON.stringify(uploaded, null, 2) }] };
         },
@@ -257,7 +281,54 @@ export function registerGoogleDriveTools(server: McpServer) {
     ),
   );
 
-  // 6. RESOURCE: RECENT FILES
+  // 6. TOOL: CREATE FOLDER
+  server.registerTool(
+    "create_folder",
+    {
+      description: "Tạo 1 thư mục (folder) mới trên Google Drive.",
+      inputSchema: {
+        name: z.string().describe("Tên thư mục mới"),
+        parentFolderId: z.string().optional().describe("ID thư mục cha (bỏ trống sẽ tạo ở My Drive)"),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true },
+    },
+    withErrorHandling(
+      "create_folder",
+      withAuthContext(
+        PROVIDER,
+        async (args: { name: string; parentFolderId?: string }, config: GoogleDriveConnectionConfig | undefined) => {
+          const folder = await createDriveFolder({ ...args, config });
+          return { content: [{ type: "text" as const, text: JSON.stringify(folder, null, 2) }] };
+        },
+      ),
+    ),
+  );
+
+  // 7. TOOL: MOVE FILE
+  server.registerTool(
+    "move_file",
+    {
+      description: "Di chuyển 1 file trên Google Drive sang thư mục đích (và tùy chọn đổi tên).",
+      inputSchema: {
+        fileId: z.string().describe("ID file cần di chuyển"),
+        targetFolderId: z.string().describe("ID thư mục đích"),
+        newName: z.string().optional().describe("Tên mới (nếu muốn đổi tên đồng thời)"),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true },
+    },
+    withErrorHandling(
+      "move_file",
+      withAuthContext(
+        PROVIDER,
+        async (args: { fileId: string; targetFolderId: string; newName?: string }, config: GoogleDriveConnectionConfig | undefined) => {
+          const moved = await moveDriveFile({ ...args, config });
+          return { content: [{ type: "text" as const, text: JSON.stringify(moved, null, 2) }] };
+        },
+      ),
+    ),
+  );
+
+  // 8. RESOURCE: RECENT FILES
   server.registerResource(
     "recent-drive-files",
     "resource://drive/recent",

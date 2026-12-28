@@ -43,5 +43,8 @@ export async function calendarFetch<T = unknown>(
     throw new Error(`Google Calendar API trả lỗi ${res.status} ${res.statusText}: ${body.slice(0, 300)}`);
   }
 
+  if (res.status === 204) {
+    return undefined as T;
+  }
   return (await res.json()) as T;
 }

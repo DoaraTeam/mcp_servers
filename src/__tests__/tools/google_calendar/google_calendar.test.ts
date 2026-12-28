@@ -167,6 +167,26 @@ describe("risk annotations (Giai đoạn 3 — Risk Gate đọc field này để
   it("marks create_calendar_event with destructiveHint: true — runs UNGATED today, Risk Gate not built yet", () => {
     const { configs } = registerAndCapture();
 
-    expect(configs.get("create_calendar_event")?.annotations).toEqual({ readOnlyHint: false, destructiveHint: true });
+    for (const name of ["create_calendar_event", "update_calendar_event", "delete_calendar_event"]) {
+      expect(configs.get(name)?.annotations).toEqual({ readOnlyHint: false, destructiveHint: true });
+    }
+  });
+
+  it("supports query filter, update_calendar_event (PATCH), and delete_calendar_event (DELETE)", async () => {
+    mockCalendarFetch
+      .mockResolvedValueOnce({ items: [] })
+      .mockResolvedValueOnce({ id: "evt-1", summary: "Updated", start: { dateTime: "2026-07-26T11:00:00+07:00" }, end: { dateTime: "2026-07-26T12:00:00+07:00" } })
+      .mockResolvedValueOnce(undefined);
+
+    const { tools } = registerAndCapture();
+    await tools.get("list_calendar_events")!({ timeMin: "a", timeMax: "b", query: "Review", maxResults: 10 }, EXTRA);
+    expect(String(mockCalendarFetch.mock.calls[0]![0])).toContain("q=Review");
+    expect(String(mockCalendarFetch.mock.calls[0]![0])).toContain("maxResults=10");
+
+    const updRes = await tools.get("update_calendar_event")!({ eventId: "evt-1", summary: "Updated" }, EXTRA);
+    expect(JSON.parse(updRes.content[0].text).summary).toBe("Updated");
+
+    const delRes = await tools.get("delete_calendar_event")!({ eventId: "evt-1" }, EXTRA);
+    expect(JSON.parse(delRes.content[0].text)).toEqual({ deletedEventId: "evt-1" });
   });
 });

@@ -10,6 +10,8 @@ const mockDriveFetchText = vi.hoisted(() => vi.fn());
 const mockDriveFetchBuffer = vi.hoisted(() => vi.fn());
 const mockUploadTextFile = vi.hoisted(() => vi.fn());
 const mockUploadBinaryFile = vi.hoisted(() => vi.fn());
+const mockCreateDriveFolder = vi.hoisted(() => vi.fn());
+const mockMoveDriveFile = vi.hoisted(() => vi.fn());
 
 vi.mock("@/core/mcp-auth-client.js", () => ({
   getAuthContextByProvider: mockGetAuthContextByProvider,
@@ -21,6 +23,8 @@ vi.mock("@/tools/google_drive/utils/google-drive-client.js", () => ({
   driveFetchBuffer: mockDriveFetchBuffer,
   uploadTextFile: mockUploadTextFile,
   uploadBinaryFile: mockUploadBinaryFile,
+  createDriveFolder: mockCreateDriveFolder,
+  moveDriveFile: mockMoveDriveFile,
 }));
 
 import { registerGoogleDriveTools } from "@/tools/google_drive/google_drive.js";
@@ -177,6 +181,48 @@ describe("risk annotations (Giai đoạn 3 — Risk Gate đọc field này để
   });
 });
 
+function buildMinimalStoredZip(entries: Array<{ name: string; content: string | Buffer }>): Buffer {
+  const localParts: Buffer[] = [];
+  const cdParts: Buffer[] = [];
+  let offset = 0;
+
+  for (const entry of entries) {
+    const nameBuf = Buffer.from(entry.name, "utf8");
+    const dataBuf = typeof entry.content === "string" ? Buffer.from(entry.content, "utf8") : entry.content;
+    const localHeader = Buffer.alloc(30);
+    localHeader.writeUInt32LE(0x04034b50, 0);
+    localHeader.writeUInt16LE(20, 4);
+    localHeader.writeUInt16LE(0, 8);
+    localHeader.writeUInt32LE(dataBuf.length, 18);
+    localHeader.writeUInt32LE(dataBuf.length, 22);
+    localHeader.writeUInt16LE(nameBuf.length, 26);
+
+    const cdHeader = Buffer.alloc(46);
+    cdHeader.writeUInt32LE(0x02014b50, 0);
+    cdHeader.writeUInt16LE(20, 4);
+    cdHeader.writeUInt16LE(20, 6);
+    cdHeader.writeUInt16LE(0, 10);
+    cdHeader.writeUInt32LE(dataBuf.length, 20);
+    cdHeader.writeUInt32LE(dataBuf.length, 24);
+    cdHeader.writeUInt16LE(nameBuf.length, 28);
+    cdHeader.writeUInt32LE(offset, 42);
+
+    localParts.push(localHeader, nameBuf, dataBuf);
+    cdParts.push(cdHeader, nameBuf);
+    offset += localHeader.length + nameBuf.length + dataBuf.length;
+  }
+
+  const cdBuf = Buffer.concat(cdParts);
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(entries.length, 8);
+  eocd.writeUInt16LE(entries.length, 10);
+  eocd.writeUInt32LE(cdBuf.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+
+  return Buffer.concat([...localParts, cdBuf, eocd]);
+}
+
 describe("download_drive_file_to_artifacts & upload_artifact_file", () => {
   let tmpBase: string;
   const prevArtifactsDir = process.env.ARTIFACTS_DIR;
@@ -193,7 +239,20 @@ describe("download_drive_file_to_artifacts & upload_artifact_file", () => {
   });
 
   it("downloads binary .xlsx from Drive into /tmp/artifacts/{turnId}/", async () => {
-    const xlsxBytes = Buffer.from([0x50, 0x4b, 0x03, 0x04]);
+    const xlsxBytes = buildMinimalStoredZip([
+      {
+        name: "xl/workbook.xml",
+        content: '<workbook><sheets><sheet name="BOM" sheetId="1"/><sheet name="Thong_Ke" sheetId="2"/></sheets></workbook>',
+      },
+      {
+        name: "xl/worksheets/sheet1.xml",
+        content: '<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>ColA</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>Val1</t></is></c></row></sheetData></worksheet>',
+      },
+      {
+        name: "xl/media/image1.png",
+        content: Buffer.from([0x89, 0x50, 0x4e, 0x47]),
+      },
+    ]);
     mockDriveFetch.mockResolvedValue({
       name: "orders_2026.xlsx",
       mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -208,7 +267,10 @@ describe("download_drive_file_to_artifacts & upload_artifact_file", () => {
     const parsed = JSON.parse(res.content[0].text);
     expect(parsed.status).toBe("saved_to_artifacts");
     expect(parsed.containerPath).toBe("/tmp/artifacts/turn-drive-1/orders_2026.xlsx");
-    expect(parsed.byteSize).toBe(4);
+    expect(parsed.byteSize).toBe(xlsxBytes.length);
+    expect(parsed.sheetNames).toEqual(["BOM", "Thong_Ke"]);
+    expect(parsed.rowCount).toBe(1);
+    expect(parsed.imageCount).toBe(1);
     expect(fs.readFileSync(path.join(tmpBase, "turn-drive-1", "orders_2026.xlsx"))).toEqual(xlsxBytes);
   });
 
@@ -271,5 +333,39 @@ describe("download_drive_file_to_artifacts & upload_artifact_file", () => {
     );
     expect(res.isError).toBe(true);
     expect(res.content[0]?.text).toContain("Thiếu filePath");
+  });
+
+  it("converts .xlsx to Google Sheets when convertToGoogleSheet=true and rejects non-spreadsheet extensions", async () => {
+    const turnDir = path.join(tmpBase, "turn-drive-conv");
+    fs.mkdirSync(turnDir, { recursive: true });
+    fs.writeFileSync(path.join(turnDir, "clean.xlsx"), "xlsx", "utf8");
+    fs.writeFileSync(path.join(turnDir, "chart.png"), "png", "utf8");
+    mockUploadBinaryFile.mockResolvedValue({ id: "gs-conv", name: "clean.xlsx", webViewLink: "https://docs.google.com/spreadsheets/d/gs-conv/edit" });
+
+    const { tools } = registerAndCapture();
+    const okRes = await tools.get("upload_artifact_file")!(
+      { turnId: "turn-drive-conv", filePath: "clean.xlsx", convertToGoogleSheet: true },
+      EXTRA,
+    );
+    expect(mockUploadBinaryFile).toHaveBeenCalledWith(
+      expect.objectContaining({ targetMimeType: "application/vnd.google-apps.spreadsheet" }),
+    );
+    expect(JSON.parse(okRes.content[0].text).id).toBe("gs-conv");
+
+    const badRes = await tools.get("upload_artifact_file")!(
+      { turnId: "turn-drive-conv", filePath: "chart.png", convertToGoogleSheet: true },
+      EXTRA,
+    );
+    expect(badRes.isError).toBe(true);
+    expect(badRes.content[0]?.text).toContain("convertToGoogleSheet");
+  });
+
+  it("supports create_folder and move_file tools", async () => {
+    mockCreateDriveFolder.mockResolvedValue({ id: "dir-9", name: "Exports" });
+    mockMoveDriveFile.mockResolvedValue({ id: "f-1", name: "moved.xlsx", parents: ["dir-9"] });
+
+    const { tools } = registerAndCapture();
+    expect(JSON.parse((await tools.get("create_folder")!({ name: "Exports" }, EXTRA)).content[0].text).id).toBe("dir-9");
+    expect(JSON.parse((await tools.get("move_file")!({ fileId: "f-1", targetFolderId: "dir-9" }, EXTRA)).content[0].text).parents).toEqual(["dir-9"]);
   });
 });

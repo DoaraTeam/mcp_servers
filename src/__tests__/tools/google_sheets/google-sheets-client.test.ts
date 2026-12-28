@@ -1,6 +1,14 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { fetchSheetOverviewGrid, sheetsFetch } from "@/tools/google_sheets/utils/google-sheets-client.js";
-import { AuthenticationError } from "@/core/errors.js";
+import {
+  addEmbeddedChartsBatch,
+  addSheetTab,
+  clearSheetValues,
+  deleteSheetTab,
+  ensureSheetTabAndGridCapacity,
+  fetchSheetOverviewGrid,
+  sheetsFetch,
+} from "@/tools/google_sheets/utils/google-sheets-client.js";
+import { AuthenticationError, ValidationError } from "@/core/errors.js";
 
 function jsonResponse(status: number, body: unknown): Response {
   return {
@@ -89,5 +97,49 @@ describe("sheetsFetch", () => {
 
     const tailUrl = String(vi.mocked(fetch).mock.calls[2]![0]);
     expect(decodeURIComponent(tailUrl)).toContain("values/'BigSheet'!A121:AZ300");
+  });
+
+  it("expands grid via appendDimension when neededRows or neededCols exceed current gridProperties", async () => {
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(
+        jsonResponse(200, {
+          properties: { title: "BOM" },
+          sheets: [{ properties: { sheetId: 9, title: "BOM", index: 0, gridProperties: { rowCount: 1562, columnCount: 26 } } }],
+        }),
+      )
+      .mockResolvedValueOnce(jsonResponse(200, {}));
+
+    const res = await ensureSheetTabAndGridCapacity({
+      spreadsheetId: "ss-1",
+      sheetName: "BOM",
+      neededRows: 5808,
+      neededCols: 32,
+      config: { access_token: "t" },
+    });
+    expect(res).toEqual({ sheetId: 9, title: "BOM", expandedRows: 4246, expandedCols: 6, createdSheet: false });
+    const batchBody = JSON.parse(String(vi.mocked(fetch).mock.calls[1]![1]?.body));
+    expect(batchBody.requests).toEqual([
+      { appendDimension: { sheetId: 9, dimension: "ROWS", length: 4246 } },
+      { appendDimension: { sheetId: 9, dimension: "COLUMNS", length: 6 } },
+    ]);
+  });
+
+  it("creates missing tab, blocks deleting last tab, clears values, and batches addChart", async () => {
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(jsonResponse(200, { properties: { title: "W" }, sheets: [{ properties: { sheetId: 0, title: "BOM", index: 0 } }] }))
+      .mockResolvedValueOnce(jsonResponse(200, { replies: [{ addSheet: { properties: { sheetId: 88, title: "Biểu đồ", gridProperties: { rowCount: 1000, columnCount: 26 } } } }] }));
+    const created = await addSheetTab({ spreadsheetId: "ss-1", title: "Biểu đồ", config: { access_token: "t" } });
+    expect(created.sheetId).toBe(88);
+
+    vi.mocked(fetch).mockResolvedValueOnce(
+      jsonResponse(200, { properties: { title: "W" }, sheets: [{ properties: { sheetId: 0, title: "BOM", index: 0 } }] }),
+    );
+    await expect(deleteSheetTab({ spreadsheetId: "ss-1", sheetName: "BOM", config: { access_token: "t" } })).rejects.toThrow(ValidationError);
+
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse(200, { clearedRange: "'BOM'!A2:D10" }));
+    expect(await clearSheetValues("ss-1", "'BOM'!A2:D10", { access_token: "t" })).toEqual({ clearedRange: "'BOM'!A2:D10" });
+
+    vi.mocked(fetch).mockResolvedValueOnce(jsonResponse(200, { replies: [{ addChart: { chart: { chartId: 501, spec: { title: "Top 10" } } } }] }));
+    expect(await addEmbeddedChartsBatch("ss-1", [{ spec: { title: "Top 10" } }], { access_token: "t" })).toEqual([{ chartId: 501, title: "Top 10" }]);
   });
 });

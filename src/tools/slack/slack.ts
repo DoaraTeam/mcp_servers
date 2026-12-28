@@ -1,10 +1,14 @@
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { slackFetch, type SlackConnectionConfig } from "@/tools/slack/utils/slack-client.js";
-import { withErrorHandling } from "@/core/errors.js";
+import { slackFetch, slackUploadExternalFile, type SlackConnectionConfig } from "@/tools/slack/utils/slack-client.js";
+import { resolveSafeTurnFilePath, sanitizeArtifactFilename } from "@/core/turn-artifacts.js";
+import { ValidationError, withErrorHandling } from "@/core/errors.js";
 import { withAuthContext } from "@/core/with-auth-context.js";
 
 const PROVIDER = "slack";
+const MAX_SLACK_ARTIFACT_BYTES = 20 * 1024 * 1024;
 
 interface SlackChannel {
   id: string;
@@ -164,6 +168,77 @@ export function registerSlackTools(server: McpServer) {
             body: JSON.stringify({ channel: channelId, text, ...(threadTs ? { thread_ts: threadTs } : {}) }),
           });
           return { content: [{ type: "text" as const, text: `Đã gửi tin nhắn vào ${channelId} (ts: ${result.ts})` }] };
+        },
+      ),
+    ),
+  );
+
+  // 4.1 TOOL: READ THREAD REPLIES
+  server.registerTool(
+    "read_thread_replies",
+    {
+      description: "Đọc danh sách reply trong 1 thread Slack theo channelId và threadTs.",
+      inputSchema: {
+        channelId: z.string().describe("ID channel"),
+        threadTs: z.string().describe("ts của tin nhắn gốc trong thread"),
+        limit: z.number().int().min(1).max(200).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    withErrorHandling(
+      "read_thread_replies",
+      withAuthContext(
+        PROVIDER,
+        async ({ channelId, threadTs, limit }: { channelId: string; threadTs: string; limit?: number }, config: SlackConnectionConfig | undefined) => {
+          const params = new URLSearchParams({ channel: channelId, ts: threadTs, limit: String(limit ?? 50) });
+          const result = await slackFetch<SlackHistoryResponse>(`/conversations.replies?${params}`, config);
+          const summary = (result.messages ?? []).map((m) => ({ user: m.user, text: m.text, ts: m.ts }));
+          return { content: [{ type: "text" as const, text: JSON.stringify(summary, null, 2) }] };
+        },
+      ),
+    ),
+  );
+
+  // 4.2 TOOL: UPLOAD ARTIFACT FILE TO SLACK
+  server.registerTool(
+    "upload_artifact_file",
+    {
+      description:
+        "Upload file kết quả (.xlsx, .csv, .png, .pdf...) từ /tmp/artifacts/{turnId}/ hoặc workspaceOutputId thẳng lên kênh/thread Slack.",
+      inputSchema: {
+        channelId: z.string().describe("ID kênh hoặc user Slack nhận file"),
+        turnId: z.string().describe("ID turn chứa file"),
+        filePath: z.string().optional().describe("Tên/đường dẫn file trong /tmp/artifacts/{turnId}/"),
+        workspaceOutputId: z.string().optional().describe("ID từ [KHO KẾT QUẢ CỦA PHIÊN] (Core tự pre-stage)"),
+        filename: z.string().optional().describe("Tên file hiển thị trên Slack"),
+        title: z.string().optional(),
+        initialComment: z.string().optional(),
+        threadTs: z.string().optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true },
+    },
+    withErrorHandling(
+      "upload_artifact_file",
+      withAuthContext(
+        PROVIDER,
+        async (
+          args: { channelId: string; turnId: string; filePath?: string; workspaceOutputId?: string; filename?: string; title?: string; initialComment?: string; threadTs?: string },
+          config: SlackConnectionConfig | undefined,
+        ) => {
+          const targetPath = args.filePath?.trim();
+          if (!targetPath) throw new ValidationError("Thiếu filePath (hoặc workspaceOutputId hợp lệ đã pre-stage).");
+          const localPath = resolveSafeTurnFilePath(args.turnId, targetPath);
+          const buffer = await fs.promises.readFile(localPath);
+          if (buffer.length > MAX_SLACK_ARTIFACT_BYTES) throw new ValidationError("File Slack upload vượt quá 20MB.");
+          const safeName = sanitizeArtifactFilename(args.filename?.trim() || path.basename(localPath));
+          const ext = path.extname(safeName).toLowerCase();
+          let contentType = "application/octet-stream";
+          if (ext === ".png") contentType = "image/png";
+          else if (ext === ".csv") contentType = "text/csv";
+          else if (ext === ".xlsx") contentType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+          else if (ext === ".pdf") contentType = "application/pdf";
+          const uploaded = await slackUploadExternalFile({ channelId: args.channelId, filename: safeName, contentType, buffer, title: args.title, initialComment: args.initialComment, threadTs: args.threadTs, config });
+          return { content: [{ type: "text" as const, text: JSON.stringify(uploaded, null, 2) }] };
         },
       ),
     ),

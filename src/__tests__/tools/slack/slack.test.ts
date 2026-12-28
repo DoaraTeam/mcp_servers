@@ -1,8 +1,12 @@
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { describe, it, expect, vi, beforeEach } from "vitest";
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 const mockGetAuthContextByProvider = vi.hoisted(() => vi.fn());
 const mockSlackFetch = vi.hoisted(() => vi.fn());
+const mockSlackUploadExternalFile = vi.hoisted(() => vi.fn());
 
 vi.mock("@/core/mcp-auth-client.js", () => ({
   getAuthContextByProvider: mockGetAuthContextByProvider,
@@ -10,6 +14,7 @@ vi.mock("@/core/mcp-auth-client.js", () => ({
 
 vi.mock("@/tools/slack/utils/slack-client.js", () => ({
   slackFetch: mockSlackFetch,
+  slackUploadExternalFile: mockSlackUploadExternalFile,
 }));
 
 import { registerSlackTools } from "@/tools/slack/slack.js";
@@ -162,5 +167,44 @@ describe("risk annotations (Giai đoạn 3 — Risk Gate đọc field này để
     const { configs } = registerAndCapture();
 
     expect(configs.get("send_message")?.annotations).toEqual({ readOnlyHint: false, destructiveHint: true });
+    expect(configs.get("read_thread_replies")?.annotations).toEqual({ readOnlyHint: true });
+    expect(configs.get("upload_artifact_file")?.annotations).toEqual({ readOnlyHint: false, destructiveHint: true });
+  });
+
+  it("reads thread replies and uploads turn artifact files via Slack external upload", async () => {
+    const tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), "mcp-slack-test-"));
+    const prevDir = process.env.ARTIFACTS_DIR;
+    process.env.ARTIFACTS_DIR = tmpBase;
+    try {
+      const turnDir = path.join(tmpBase, "turn-slack-1");
+      fs.mkdirSync(turnDir, { recursive: true });
+      fs.writeFileSync(path.join(turnDir, "chart_1.png"), Buffer.from("PNG_BYTES"));
+
+      mockSlackFetch.mockResolvedValueOnce({
+        ok: true,
+        messages: [
+          { ts: "1.1", user: "U1", text: "root" },
+          { ts: "1.2", user: "U2", text: "reply" },
+        ],
+      });
+      mockSlackUploadExternalFile.mockResolvedValueOnce({ fileId: "F-123", permalink: "https://slack/F-123" });
+
+      const { tools } = registerAndCapture();
+      const threadRes = await tools.get("read_thread_replies")!({ channelId: "C1", threadTs: "1.1" }, EXTRA);
+      expect(JSON.parse(threadRes.content[0].text)).toHaveLength(2);
+
+      const upRes = await tools.get("upload_artifact_file")!(
+        { channelId: "C1", turnId: "turn-slack-1", filePath: "chart_1.png", initialComment: "Biểu đồ mới" },
+        EXTRA,
+      );
+      expect(mockSlackUploadExternalFile).toHaveBeenCalledWith(
+        expect.objectContaining({ channelId: "C1", filename: "chart_1.png", contentType: "image/png" }),
+      );
+      expect(JSON.parse(upRes.content[0].text).fileId).toBe("F-123");
+    } finally {
+      if (prevDir === undefined) delete process.env.ARTIFACTS_DIR;
+      else process.env.ARTIFACTS_DIR = prevDir;
+      fs.rmSync(tmpBase, { recursive: true, force: true });
+    }
   });
 });

@@ -1,8 +1,13 @@
 import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import {
+  addEmbeddedChartsBatch,
+  addSheetTab,
   applyPostWriteRequests,
   batchUpdateRanges,
+  clearSheetValues,
+  deleteSheetTab,
+  ensureSheetTabAndGridCapacity,
   fetchSheetOverviewGrid,
   insertRowsBeforeIndex,
   readRowsFormulas,
@@ -13,9 +18,12 @@ import {
   analyzeSheetLayout,
   calculateBatchChunkSize,
   computeExpandedFooterUpdates,
+  computeNeededGridDimensions,
   detectIsoDateColumnIndices,
   findFormulaGapSpansFromRow,
   normalizeMatrixForUserEntered,
+  parseA1CellAnchor,
+  parseA1RangeToGrid,
   quoteA1SheetName,
   splitMatrixByWritableSpans,
   type BatchRangeSlice,
@@ -62,6 +70,205 @@ interface BatchUpdateArgs {
   insertBeforeRow?: number;
   sheetId?: number;
   valueInputOption?: "USER_ENTERED" | "RAW";
+  createSheetIfMissing?: boolean;
+  formatHeaderRow?: boolean;
+  freezeHeaderRow?: boolean;
+  charts?: ChartSpecInput[];
+}
+
+type NativeChartType = "COLUMN" | "BAR" | "LINE" | "AREA" | "PIE";
+
+interface ChartSpecInput {
+  title: string;
+  chartType: NativeChartType;
+  domainRange: string;
+  seriesRanges: string[];
+  sourceSheetName?: string;
+  targetSheetName?: string;
+  anchorCell?: string;
+  hasHeaderRow?: boolean;
+  widthPixels?: number;
+  heightPixels?: number;
+}
+
+const chartEntrySchema = z.object({
+  title: z.string().describe("Tiêu đề biểu đồ"),
+  chartType: z.enum(["COLUMN", "BAR", "LINE", "AREA", "PIE"]),
+  domainRange: z.string().describe("Vùng nhãn trục X, vd 'A1:A10' hoặc 'Biểu đồ!A5:A15'"),
+  seriesRanges: z.array(z.string()).min(1).max(6).describe("Vùng số liệu trục Y, vd ['B1:B10'] hoặc ['Biểu đồ!B5:B15']"),
+  sourceSheetName: z.string().optional(),
+  targetSheetName: z.string().optional(),
+  anchorCell: z.string().optional().describe("Ô neo góc trên-trái, vd 'E2' hoặc 'Biểu đồ!D2'"),
+  hasHeaderRow: z.boolean().optional(),
+  widthPixels: z.number().int().min(200).max(1600).optional(),
+  heightPixels: z.number().int().min(150).max(1200).optional(),
+});
+
+function buildHeaderFormattingRequests(params: {
+  sheetId: number;
+  headerRowOneBased: number;
+  columnCount: number;
+  formatHeaderRow?: boolean;
+  freezeHeaderRow?: boolean;
+}): Record<string, unknown>[] {
+  const requests: Record<string, unknown>[] = [];
+  const colEnd = Math.max(1, Math.min(params.columnCount, 52));
+  if (params.formatHeaderRow) {
+    requests.push({
+      repeatCell: {
+        range: {
+          sheetId: params.sheetId,
+          startRowIndex: params.headerRowOneBased - 1,
+          endRowIndex: params.headerRowOneBased,
+          startColumnIndex: 0,
+          endColumnIndex: colEnd,
+        },
+        cell: {
+          userEnteredFormat: {
+            backgroundColor: { red: 0.91, green: 0.94, blue: 0.97 },
+            textFormat: { bold: true },
+            verticalAlignment: "MIDDLE",
+          },
+        },
+        fields: "userEnteredFormat(backgroundColor,textFormat,verticalAlignment)",
+      },
+    });
+    requests.push({
+      autoResizeDimensions: {
+        dimensions: { sheetId: params.sheetId, dimension: "COLUMNS", startIndex: 0, endIndex: colEnd },
+      },
+    });
+  }
+  if (params.freezeHeaderRow) {
+    requests.push({
+      updateSheetProperties: {
+        properties: { sheetId: params.sheetId, gridProperties: { frozenRowCount: params.headerRowOneBased } },
+        fields: "gridProperties.frozenRowCount",
+      },
+    });
+  }
+  return requests;
+}
+
+function toGridCoords(g: {
+  startRowIndex: number;
+  endRowIndex: number;
+  startColumnIndex: number;
+  endColumnIndex: number;
+}) {
+  return {
+    startRowIndex: g.startRowIndex,
+    endRowIndex: g.endRowIndex,
+    startColumnIndex: g.startColumnIndex,
+    endColumnIndex: g.endColumnIndex,
+  };
+}
+
+function buildEmbeddedChartObject(params: {
+  item: ChartSpecInput;
+  sourceSheetId: number;
+  sourceSheetName: string;
+  targetSheetId: number;
+  defaultAnchorRow: number;
+}): Record<string, unknown> {
+  const { item, sourceSheetId, sourceSheetName, targetSheetId, defaultAnchorRow } = params;
+  const domainGrid = parseA1RangeToGrid(item.domainRange, sourceSheetName);
+  const seriesGrids = item.seriesRanges.map((r) => parseA1RangeToGrid(r, sourceSheetName));
+  if (seriesGrids.length === 0) {
+    throw new ValidationError(`Biểu đồ "${item.title}" cần ít nhất 1 seriesRanges.`);
+  }
+  const anchor = item.anchorCell
+    ? parseA1CellAnchor(item.anchorCell)
+    : { rowIndex: defaultAnchorRow, columnIndex: 4 };
+
+  const spec: Record<string, unknown> = { title: item.title };
+  if (item.chartType === "PIE") {
+    spec.pieChart = {
+      legendPosition: "RIGHT_LEGEND",
+      domain: { sourceRange: { sources: [{ sheetId: sourceSheetId, ...toGridCoords(domainGrid) }] } },
+      series: { sourceRange: { sources: [{ sheetId: sourceSheetId, ...toGridCoords(seriesGrids[0]!) }] } },
+    };
+  } else {
+    const valueAxis = item.chartType === "BAR" ? "BOTTOM_AXIS" : "LEFT_AXIS";
+    spec.basicChart = {
+      chartType: item.chartType,
+      legendPosition: seriesGrids.length > 1 ? "BOTTOM_LEGEND" : "NO_LEGEND",
+      headerCount: item.hasHeaderRow === false ? 0 : 1,
+      domains: [{ domain: { sourceRange: { sources: [{ sheetId: sourceSheetId, ...toGridCoords(domainGrid) }] } } }],
+      series: seriesGrids.map((g) => ({
+        series: { sourceRange: { sources: [{ sheetId: sourceSheetId, ...toGridCoords(g) }] } },
+        targetAxis: valueAxis,
+      })),
+    };
+  }
+  return {
+    spec,
+    position: {
+      overlayPosition: {
+        anchorCell: { sheetId: targetSheetId, rowIndex: anchor.rowIndex, columnIndex: anchor.columnIndex },
+        widthPixels: item.widthPixels ?? 620,
+        heightPixels: item.heightPixels ?? 370,
+      },
+    },
+  };
+}
+
+async function createEmbeddedChartsFromSpecs(params: {
+  spreadsheetId: string;
+  items: ChartSpecInput[];
+  defaultSourceSheetName?: string;
+  defaultTargetSheetName?: string;
+  createTargetSheetIfMissing?: boolean;
+  config?: GoogleSheetsConnectionConfig;
+}): Promise<Awaited<ReturnType<typeof addEmbeddedChartsBatch>>> {
+  const {
+    spreadsheetId,
+    items,
+    defaultSourceSheetName,
+    defaultTargetSheetName,
+    createTargetSheetIfMissing,
+    config,
+  } = params;
+  const chartPayloads: Record<string, unknown>[] = [];
+  for (let idx = 0; idx < items.length; idx++) {
+    const item = items[idx]!;
+    const effectiveSourceSheet = item.sourceSheetName ?? defaultSourceSheetName;
+    const domainParsed = parseA1RangeToGrid(item.domainRange, effectiveSourceSheet);
+    const srcTab = await ensureSheetTabAndGridCapacity({
+      spreadsheetId,
+      sheetName: domainParsed.sheetName ?? effectiveSourceSheet,
+      neededRows: domainParsed.endRowIndex,
+      neededCols: domainParsed.endColumnIndex,
+      createIfMissing: false,
+      config,
+    });
+    const targetAnchor = item.anchorCell ? parseA1CellAnchor(item.anchorCell) : undefined;
+    const targetTabName =
+      targetAnchor?.sheetName ?? item.targetSheetName ?? defaultTargetSheetName ?? srcTab.title;
+    const sameTab = targetTabName.toLowerCase() === srcTab.title.toLowerCase();
+    let targetTabId = srcTab.sheetId;
+    if (!sameTab) {
+      const targetTab = await ensureSheetTabAndGridCapacity({
+        spreadsheetId,
+        sheetName: targetTabName,
+        neededRows: Math.max(100, (targetAnchor?.rowIndex ?? idx * 19) + 25),
+        neededCols: Math.max(12, (targetAnchor?.columnIndex ?? 4) + 8),
+        createIfMissing: createTargetSheetIfMissing,
+        config,
+      });
+      targetTabId = targetTab.sheetId;
+    }
+    chartPayloads.push(
+      buildEmbeddedChartObject({
+        item: { ...item, sourceSheetName: effectiveSourceSheet },
+        sourceSheetId: srcTab.sheetId,
+        sourceSheetName: srcTab.title,
+        targetSheetId: targetTabId,
+        defaultAnchorRow: idx * 19,
+      }),
+    );
+  }
+  return addEmbeddedChartsBatch(spreadsheetId, chartPayloads, config);
 }
 
 const MATRIX_2D_CONTRACT_GUIDE =
@@ -250,6 +457,25 @@ async function syncPostWriteSheetState(params: {
   return { formulaSpansCopied, dateColumnsFormatted, footerFormulasExpanded };
 }
 
+function resolveBatchTargetRange(
+  args: BatchUpdateArgs,
+  chunkStartRow: number,
+  isFirstChunk: boolean,
+): string {
+  const trimmedRange = isFirstChunk ? args.range?.trim() : undefined;
+  const trimmedSheet = args.sheetName?.trim();
+  if (trimmedRange) {
+    if (!trimmedRange.includes("!") && trimmedSheet) {
+      return `${quoteA1SheetName(trimmedSheet)}!${trimmedRange}`;
+    }
+    return trimmedRange;
+  }
+  if (trimmedSheet) {
+    return `${quoteA1SheetName(trimmedSheet)}!A${chunkStartRow}`;
+  }
+  return `Sheet1!A${chunkStartRow}`;
+}
+
 function prepareBatchSlices(
   args: BatchUpdateArgs,
   matrixChunk: CellMatrixValue[][],
@@ -265,10 +491,7 @@ function prepareBatchSlices(
       matrix: matrixChunk,
     });
   }
-  const targetRange =
-    (isFirstChunk ? args.range?.trim() : undefined) ||
-    (args.sheetName ? `${quoteA1SheetName(args.sheetName)}!A${chunkStartRow}` : `Sheet1!A${chunkStartRow}`);
-  return [{ range: targetRange, values: matrixChunk }];
+  return [{ range: resolveBatchTargetRange(args, chunkStartRow, isFirstChunk), values: matrixChunk }];
 }
 
 export function registerGoogleSheetsTools(server: McpServer) {
@@ -475,7 +698,7 @@ export function registerGoogleSheetsTools(server: McpServer) {
     "batch_update_values",
     {
       description:
-        "Ghi dữ liệu hàng loạt lên Google Sheet (values:batchUpdate, tự chia chunk khi dữ liệu lớn). Hỗ trợ đọc mảng 2D từ file JSON ở /tmp/artifacts/{turnId}/, tự tách dải cột rời (writableColumns) nhảy qua cột công thức, và tự chèn dòng trống (insertBeforeRow) nếu bên dưới có dòng ranh giới footer.",
+        "Ghi dữ liệu hàng loạt lên Google Sheet (values:batchUpdate, tự chia chunk khi dữ liệu lớn). Hỗ trợ truyền mảng 2D inline (`values`, ưu tiên cho bảng <= 200 dòng) hoặc file JSON ở `/tmp/artifacts/{turnId}/`, `createSheetIfMissing=true` để tự tạo tab mới, tùy chọn `charts` (1..6 biểu đồ native) để GỘP TẠO TAB + GHI BẢNG + CHÈN BIỂU ĐỒ TRONG ĐÚNG 1 LỆNH DUY NHẤT, tự tách dải cột rời (`writableColumns`) và chèn dòng trống trước footer (`insertBeforeRow`).",
       inputSchema: {
         spreadsheetId: z.string().describe("ID spreadsheet đích"),
         sheetName: z.string().optional().describe("Tên tab đích (bắt buộc nếu dùng writableColumns)"),
@@ -488,6 +711,10 @@ export function registerGoogleSheetsTools(server: McpServer) {
         insertBeforeRow: z.number().int().min(1).optional().describe("Dòng footer cần đẩy xuống trước khi ghi"),
         sheetId: z.number().int().min(0).optional().describe("sheetId số nguyên (bắt buộc khi dùng insertBeforeRow)"),
         valueInputOption: z.enum(["USER_ENTERED", "RAW"]).optional(),
+        createSheetIfMissing: z.boolean().optional().describe("Tự tạo tab sheetName mới nếu chưa tồn tại (mặc định false)"),
+        formatHeaderRow: z.boolean().optional().describe("In đậm + tô nền nhẹ dòng startRow và auto-fit độ rộng cột sau khi ghi"),
+        freezeHeaderRow: z.boolean().optional().describe("Đóng băng (freeze) tới dòng startRow sau khi ghi"),
+        charts: z.array(chartEntrySchema).min(1).max(6).optional().describe("Tùy chọn chèn luôn 1..6 biểu đồ native từ dữ liệu vừa ghi trong cùng 1 lần duyệt (sourceSheetName/targetSheetName mặc định là sheetName đang ghi)"),
       },
       annotations: { readOnlyHint: false, destructiveHint: true },
     },
@@ -496,9 +723,29 @@ export function registerGoogleSheetsTools(server: McpServer) {
       withAuthContext(PROVIDER, async (args: BatchUpdateArgs, config: GoogleSheetsConnectionConfig | undefined) => {
         const rawMatrix = await resolveBatchMatrix(args);
         const startRow = args.startRow ?? 2;
+        const maxMatrixCols = Math.max(1, ...rawMatrix.map((r) => r.length));
+        const gridNeeds = computeNeededGridDimensions({
+          sheetName: args.sheetName,
+          range: args.range,
+          startRow,
+          matrixRowCount: rawMatrix.length,
+          matrixColCount: maxMatrixCols,
+          writableColumns: args.writableColumns,
+          insertBeforeRow: args.insertBeforeRow,
+        });
+        const gridEnsured = await ensureSheetTabAndGridCapacity({
+          spreadsheetId: args.spreadsheetId,
+          sheetName: gridNeeds.sheetName,
+          sheetId: args.sheetId,
+          neededRows: gridNeeds.neededRows,
+          neededCols: gridNeeds.neededCols,
+          createIfMissing: args.createSheetIfMissing,
+          config,
+        });
+        const effectiveSheetId = args.sheetId ?? gridEnsured.sheetId;
+        const effectiveSheetName = args.sheetName ?? gridEnsured.title;
         if (args.insertBeforeRow && startRow + rawMatrix.length - 1 >= args.insertBeforeRow) {
-          if (args.sheetId === undefined) throw new ValidationError("Cần truyền sheetId khi dùng insertBeforeRow để chèn dòng trước ranh giới footer.");
-          await insertRowsBeforeIndex(args.spreadsheetId, args.sheetId, args.insertBeforeRow, startRow + rawMatrix.length - args.insertBeforeRow, config);
+          await insertRowsBeforeIndex(args.spreadsheetId, effectiveSheetId, args.insertBeforeRow, startRow + rawMatrix.length - args.insertBeforeRow, config);
         }
 
         const valueInputOption = args.valueInputOption ?? "USER_ENTERED";
@@ -523,36 +770,227 @@ export function registerGoogleSheetsTools(server: McpServer) {
         }
 
         const endRow = startRow + matrix.length - 1;
-        const postWrite = await syncPostWriteSheetState({
-          args,
-          rawMatrix,
-          startRow,
-          endRow,
-          valueInputOption,
-          config,
-        });
+        const shouldSyncPostWrite = args.sheetName !== undefined && args.sheetId !== undefined;
+        let postWrite = { formulaSpansCopied: 0, dateColumnsFormatted: 0, footerFormulasExpanded: 0 };
+        if (shouldSyncPostWrite) {
+          postWrite = await syncPostWriteSheetState({
+            args: { ...args, sheetId: effectiveSheetId, sheetName: effectiveSheetName },
+            rawMatrix,
+            startRow,
+            endRow,
+            valueInputOption,
+            config,
+          });
+        }
+
+        if (args.formatHeaderRow || args.freezeHeaderRow) {
+          const fmtReqs = buildHeaderFormattingRequests({
+            sheetId: effectiveSheetId,
+            headerRowOneBased: startRow,
+            columnCount: maxMatrixCols,
+            formatHeaderRow: args.formatHeaderRow,
+            freezeHeaderRow: args.freezeHeaderRow,
+          });
+          await applyPostWriteRequests(args.spreadsheetId, fmtReqs, config);
+        }
+
+        const chartsCreated =
+          args.charts && args.charts.length > 0
+            ? await createEmbeddedChartsFromSpecs({
+                spreadsheetId: args.spreadsheetId,
+                items: args.charts,
+                defaultSourceSheetName: effectiveSheetName,
+                defaultTargetSheetName: effectiveSheetName,
+                createTargetSheetIfMissing: args.createSheetIfMissing,
+                config,
+              })
+            : [];
+
+        const resultPayload: Record<string, unknown> = {
+          spreadsheetId: args.spreadsheetId,
+          sheetName: effectiveSheetName,
+          sheetId: effectiveSheetId,
+          updatedRanges,
+          updatedRows: totalUpdatedRows,
+          updatedColumns: totalUpdatedColumns,
+          updatedCells: totalUpdatedCells,
+        };
+        if (gridEnsured.createdSheet) resultPayload.createdSheet = true;
+        if (gridEnsured.expandedRows > 0) resultPayload.expandedRows = gridEnsured.expandedRows;
+        if (gridEnsured.expandedCols > 0) resultPayload.expandedCols = gridEnsured.expandedCols;
+        if (chunksExecuted > 1) resultPayload.chunksExecuted = chunksExecuted;
+        if (postWrite.formulaSpansCopied > 0) {
+          resultPayload.formulaSpansCopied = postWrite.formulaSpansCopied;
+        }
+        if (postWrite.dateColumnsFormatted > 0) {
+          resultPayload.dateColumnsFormatted = postWrite.dateColumnsFormatted;
+        }
+        if (postWrite.footerFormulasExpanded > 0) {
+          resultPayload.footerFormulasExpanded = postWrite.footerFormulasExpanded;
+        }
+        if (chartsCreated.length > 0) {
+          resultPayload.chartsCreated = chartsCreated;
+        }
 
         return {
           content: [{
             type: "text" as const,
-            text: JSON.stringify({
-              spreadsheetId: args.spreadsheetId,
-              updatedRanges,
-              updatedRows: totalUpdatedRows,
-              updatedColumns: totalUpdatedColumns,
-              updatedCells: totalUpdatedCells,
-              ...(chunksExecuted > 1 ? { chunksExecuted } : {}),
-              ...(postWrite.formulaSpansCopied > 0 ? { formulaSpansCopied: postWrite.formulaSpansCopied } : {}),
-              ...(postWrite.dateColumnsFormatted > 0 ? { dateColumnsFormatted: postWrite.dateColumnsFormatted } : {}),
-              ...(postWrite.footerFormulasExpanded > 0 ? { footerFormulasExpanded: postWrite.footerFormulasExpanded } : {}),
-            }, null, 2),
+            text: JSON.stringify(resultPayload, null, 2),
           }],
         };
       }),
     ),
   );
 
-  // 8. PROMPT: FORMAT SHEET DATA
+  // 8. TOOL: CREATE SHEET TAB
+  server.registerTool(
+    "create_sheet_tab",
+    {
+      description: "Tạo 1 tab/sheet mới bên trong spreadsheet Google Sheets đã tồn tại.",
+      inputSchema: {
+        spreadsheetId: z.string().describe("ID của spreadsheet đích"),
+        title: z.string().describe("Tên tab mới cần tạo (vd 'Biểu đồ')"),
+        rowCount: z.number().int().min(100).max(100_000).optional(),
+        columnCount: z.number().int().min(10).max(500).optional(),
+        frozenRowCount: z.number().int().min(0).max(20).optional(),
+        ignoreIfExists: z.boolean().optional().describe("Trả thông tin tab cũ nếu đã tồn tại thay vì báo lỗi"),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true },
+    },
+    withErrorHandling(
+      "create_sheet_tab",
+      withAuthContext(
+        PROVIDER,
+        async (
+          args: { spreadsheetId: string; title: string; rowCount?: number; columnCount?: number; frozenRowCount?: number; ignoreIfExists?: boolean },
+          config: GoogleSheetsConnectionConfig | undefined,
+        ) => {
+          const tab = await addSheetTab({ ...args, config });
+          return { content: [{ type: "text" as const, text: JSON.stringify(tab, null, 2) }] };
+        },
+      ),
+    ),
+  );
+
+  // 9. TOOL: DELETE SHEET TAB
+  server.registerTool(
+    "delete_sheet_tab",
+    {
+      description: "Xóa 1 tab/sheet trong spreadsheet Google Sheets theo sheetName hoặc sheetId (chặn xóa tab cuối cùng).",
+      inputSchema: {
+        spreadsheetId: z.string().describe("ID spreadsheet"),
+        sheetName: z.string().optional().describe("Tên tab cần xóa"),
+        sheetId: z.number().int().min(0).optional().describe("sheetId số nguyên của tab cần xóa"),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true },
+    },
+    withErrorHandling(
+      "delete_sheet_tab",
+      withAuthContext(
+        PROVIDER,
+        async (
+          args: { spreadsheetId: string; sheetName?: string; sheetId?: number },
+          config: GoogleSheetsConnectionConfig | undefined,
+        ) => {
+          if (args.sheetId === undefined && !args.sheetName?.trim()) {
+            throw new ValidationError("Cần truyền sheetName hoặc sheetId của tab muốn xóa.");
+          }
+          const res = await deleteSheetTab({ ...args, config });
+          return { content: [{ type: "text" as const, text: JSON.stringify(res, null, 2) }] };
+        },
+      ),
+    ),
+  );
+
+  // 10. TOOL: CLEAR SHEET RANGE
+  server.registerTool(
+    "clear_sheet_range",
+    {
+      description: "Xóa giá trị (giữ nguyên định dạng/dropdown/công thức ngoài vùng) trong 1 vùng ô A1, vd 'Bao_Cao_Doi_Soat!A7:H2428'.",
+      inputSchema: {
+        spreadsheetId: z.string().describe("ID spreadsheet"),
+        range: z.string().describe("Vùng A1 cần xóa sạch giá trị"),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true },
+    },
+    withErrorHandling(
+      "clear_sheet_range",
+      withAuthContext(
+        PROVIDER,
+        async ({ spreadsheetId, range }: { spreadsheetId: string; range: string }, config: GoogleSheetsConnectionConfig | undefined) => {
+          const res = await clearSheetValues(spreadsheetId, range, config);
+          return { content: [{ type: "text" as const, text: JSON.stringify(res, null, 2) }] };
+        },
+      ),
+    ),
+  );
+
+  // 11. TOOL: ADD EMBEDDED NATIVE CHARTS (1..6 charts trong 1 lệnh batchUpdate)
+  server.registerTool(
+    "add_chart",
+    {
+      description:
+        "Chèn 1 hoặc tối đa 6 biểu đồ tương tác native của Google Sheets (COLUMN, BAR, LINE, AREA, PIE) từ dữ liệu số đã ghi trên sheet. Có thể tự tạo tab đích khi truyền createTargetSheetIfMissing=true.",
+      inputSchema: {
+        spreadsheetId: z.string().describe("ID spreadsheet"),
+        title: z.string().optional(),
+        chartType: z.enum(["COLUMN", "BAR", "LINE", "AREA", "PIE"]).optional(),
+        domainRange: z.string().optional(),
+        seriesRanges: z.array(z.string()).min(1).max(6).optional(),
+        sourceSheetName: z.string().optional(),
+        targetSheetName: z.string().optional(),
+        anchorCell: z.string().optional(),
+        hasHeaderRow: z.boolean().optional(),
+        widthPixels: z.number().int().min(200).max(1600).optional(),
+        heightPixels: z.number().int().min(150).max(1200).optional(),
+        charts: z.array(chartEntrySchema).min(1).max(6).optional().describe("Mảng nhiều biểu đồ cần chèn cùng 1 lần duyệt"),
+        createTargetSheetIfMissing: z.boolean().optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true },
+    },
+    withErrorHandling(
+      "add_chart",
+      withAuthContext(
+        PROVIDER,
+        async (
+          args: Partial<ChartSpecInput> & { spreadsheetId: string; charts?: ChartSpecInput[]; createTargetSheetIfMissing?: boolean },
+          config: GoogleSheetsConnectionConfig | undefined,
+        ) => {
+          let items: ChartSpecInput[] = [];
+          if (args.charts && args.charts.length > 0) {
+            items = args.charts;
+          } else if (args.title && args.chartType && args.domainRange && args.seriesRanges) {
+            items = [{
+              title: args.title,
+              chartType: args.chartType,
+              domainRange: args.domainRange,
+              seriesRanges: args.seriesRanges,
+              sourceSheetName: args.sourceSheetName,
+              targetSheetName: args.targetSheetName,
+              anchorCell: args.anchorCell,
+              hasHeaderRow: args.hasHeaderRow,
+              widthPixels: args.widthPixels,
+              heightPixels: args.heightPixels,
+            }];
+          }
+          if (items.length === 0) {
+            throw new ValidationError("Cần truyền `charts` hoặc đủ `title`, `chartType`, `domainRange`, `seriesRanges`.");
+          }
+          const chartsCreated = await createEmbeddedChartsFromSpecs({
+            spreadsheetId: args.spreadsheetId,
+            items,
+            createTargetSheetIfMissing: args.createTargetSheetIfMissing,
+            config,
+          });
+          return {
+            content: [{ type: "text" as const, text: JSON.stringify({ spreadsheetId: args.spreadsheetId, chartsCreated }, null, 2) }],
+          };
+        },
+      ),
+    ),
+  );
+
+  // 12. PROMPT: FORMAT SHEET DATA
   server.registerPrompt(
     "format_sheet_data",
     {

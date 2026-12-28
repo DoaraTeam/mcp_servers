@@ -4,9 +4,12 @@ import {
   colIndexToLetter,
   colLetterToIndex,
   computeExpandedFooterUpdates,
+  computeNeededGridDimensions,
   detectIsoDateColumnIndices,
   findFormulaGapSpansFromRow,
   normalizeMatrixForUserEntered,
+  parseA1CellAnchor,
+  parseA1RangeToGrid,
   quoteA1SheetName,
   splitMatrixByWritableSpans,
   type SheetMetadataEntry,
@@ -272,5 +275,28 @@ describe("sheet-layout-analyzer", () => {
       "Tổng thanh toán",
     ]);
     expect(result.firstEmptyRowIndex).toBe(3);
+  });
+
+  it("parses A1 ranges, anchor cells, and computes needed grid dimensions", () => {
+    expect(parseA1RangeToGrid("'Biểu đồ'!B5:D15")).toEqual({
+      sheetName: "Biểu đồ",
+      startRowIndex: 4,
+      endRowIndex: 15,
+      startColumnIndex: 1,
+      endColumnIndex: 4,
+    });
+    expect(parseA1CellAnchor("'Biểu đồ'!E10")).toEqual({
+      sheetName: "Biểu đồ",
+      rowIndex: 9,
+      columnIndex: 4,
+    });
+    expect(
+      computeNeededGridDimensions({
+        range: "'BOM'!C5",
+        startRow: 1,
+        matrixRowCount: 5808,
+        matrixColCount: 32,
+      }),
+    ).toEqual({ sheetName: "BOM", neededRows: 5812, neededCols: 34 });
   });
 });

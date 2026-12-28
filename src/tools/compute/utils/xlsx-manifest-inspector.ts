@@ -6,6 +6,7 @@ export interface XlsxInspectDetails {
   columns?: string[];
   rowCount?: number;
   preview?: unknown[];
+  imageCount?: number;
   parseWarning?: string;
 }
 
@@ -29,13 +30,14 @@ function findZipEocdOffset(buf: Buffer): number {
 function extractZipEntries(
   buf: Buffer,
   wantedNames: ReadonlySet<string>,
-): Map<string, string> {
+): { entries: Map<string, string>; imageCount: number } {
   const entries = new Map<string, string>();
   const eocdOffset = findZipEocdOffset(buf);
-  if (eocdOffset < 0) return entries;
+  if (eocdOffset < 0) return { entries, imageCount: 0 };
 
   const cdCount = buf.readUInt16LE(eocdOffset + 10);
   let cursor = buf.readUInt32LE(eocdOffset + 16);
+  let imageCount = 0;
 
   for (let i = 0; i < cdCount && cursor + 46 <= buf.length; i += 1) {
     if (buf.readUInt32LE(cursor) !== ZIP_CD_SIGNATURE) break;
@@ -49,6 +51,7 @@ function extractZipEntries(
     const entryName = buf.subarray(cursor + 46, cursor + 46 + nameLen).toString("utf8");
     cursor += 46 + nameLen + extraLen + commentLen;
 
+    if (entryName.startsWith("xl/media/")) imageCount += 1;
     if (!wantedNames.has(entryName)) continue;
     if (uncompressedSize > MAX_ZIP_ENTRY_BYTES) continue;
     if (localHeaderOffset + 30 > buf.length) continue;
@@ -70,7 +73,7 @@ function extractZipEntries(
     if (raw) entries.set(entryName, raw.toString("utf8"));
   }
 
-  return entries;
+  return { entries, imageCount };
 }
 
 function decodeXmlEntities(raw: string): string {
@@ -166,20 +169,17 @@ function parseFirstWorksheetRows(
 }
 
 /**
- * Đọc metadata nhẹ (.xlsx OOXML bằng node:zlib, không cài SheetJS) cho turn-artifact-manifest.
+ * Đọc trực tiếp metadata nhẹ (.xlsx OOXML từ Buffer, dùng chung cho Drive & Turn Manifest).
  */
-export async function inspectXlsxArtifact(
-  fullPath: string,
-  sizeBytes: number,
-): Promise<XlsxInspectDetails> {
+export function inspectXlsxBuffer(
+  buffer: Buffer,
+  sizeBytes: number = buffer.length,
+): XlsxInspectDetails {
   if (sizeBytes > MAX_XLSX_INSPECT_BYTES) {
     return { parseWarning: `File .xlsx quá lớn (${sizeBytes} bytes) để preview nhanh.` };
   }
-  const buffer = await fs.promises.readFile(fullPath).catch(() => null);
-  if (!buffer) return {};
-
   try {
-    const entries = extractZipEntries(
+    const { entries, imageCount } = extractZipEntries(
       buffer,
       new Set(["xl/workbook.xml", "xl/sharedStrings.xml", "xl/worksheets/sheet1.xml"]),
     );
@@ -197,9 +197,27 @@ export async function inspectXlsxArtifact(
     );
     const columns = (decodedRows[0] ?? []).filter(Boolean);
     const preview = decodedRows.slice(1, 1 + MAX_SAMPLE_ROWS);
+    if (imageCount > 0) {
+      return { sheetNames, columns, rowCount, preview, imageCount };
+    }
     return { sheetNames, columns, rowCount, preview };
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     return { parseWarning: `Không giải nén được preview .xlsx: ${message}` };
   }
+}
+
+/**
+ * Đọc metadata nhẹ (.xlsx OOXML bằng node:zlib, không cài SheetJS) cho turn-artifact-manifest.
+ */
+export async function inspectXlsxArtifact(
+  fullPath: string,
+  sizeBytes: number,
+): Promise<XlsxInspectDetails> {
+  if (sizeBytes > MAX_XLSX_INSPECT_BYTES) {
+    return { parseWarning: `File .xlsx quá lớn (${sizeBytes} bytes) để preview nhanh.` };
+  }
+  const buffer = await fs.promises.readFile(fullPath).catch(() => null);
+  if (!buffer) return {};
+  return inspectXlsxBuffer(buffer, sizeBytes);
 }

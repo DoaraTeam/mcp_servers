@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { notionFetch, type NotionConnectionConfig } from "@/tools/notion/utils/notion-client.js";
-import { withErrorHandling } from "@/core/errors.js";
+import { ValidationError, withErrorHandling } from "@/core/errors.js";
 import { withAuthContext } from "@/core/with-auth-context.js";
 
 const PROVIDER = "notion";
@@ -142,6 +142,58 @@ function paragraphBlock(text: string) {
     type: "paragraph" as const,
     paragraph: { rich_text: [{ type: "text" as const, text: { content: text } }] },
   };
+}
+
+interface NotionDatabaseSchemaResponse {
+  properties?: Record<string, { type?: string }>;
+}
+
+function toNotionTypedProperty(propType: string | undefined, value: unknown): unknown {
+  if (value !== null && typeof value === "object" && !Array.isArray(value)) {
+    return value;
+  }
+  switch (propType) {
+    case "title":
+      return { title: [{ type: "text", text: { content: String(value ?? "") } }] };
+    case "rich_text":
+      return { rich_text: [{ type: "text", text: { content: String(value ?? "") } }] };
+    case "number":
+      return { number: typeof value === "number" ? value : Number(value) };
+    case "checkbox":
+      return { checkbox: Boolean(value) };
+    case "url":
+      return { url: value === null || value === "" ? null : String(value) };
+    case "email":
+      return { email: value === null || value === "" ? null : String(value) };
+    case "select":
+      return { select: value ? { name: String(value) } : null };
+    case "status":
+      return { status: value ? { name: String(value) } : null };
+    case "multi_select": {
+      const list = Array.isArray(value) ? value : [value];
+      return { multi_select: list.filter((x) => x !== null && x !== undefined).map((x) => ({ name: String(x) })) };
+    }
+    case "date":
+      return { date: value ? { start: String(value) } : null };
+    default:
+      if (typeof value === "number") return { number: value };
+      if (typeof value === "boolean") return { checkbox: value };
+      return { rich_text: [{ type: "text", text: { content: String(value ?? "") } }] };
+  }
+}
+
+async function resolveDatabasePropertiesPayload(
+  databaseId: string,
+  rawProperties: Record<string, unknown>,
+  config: NotionConnectionConfig | undefined,
+): Promise<Record<string, unknown>> {
+  const db = await notionFetch<NotionDatabaseSchemaResponse>(`/databases/${databaseId}`, config);
+  const schema = db.properties ?? {};
+  const mapped: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(rawProperties)) {
+    mapped[key] = toNotionTypedProperty(schema[key]?.type, val);
+  }
+  return mapped;
 }
 
 export function registerNotionTools(server: McpServer) {
@@ -331,6 +383,88 @@ export function registerNotionTools(server: McpServer) {
           });
           const entries = result.results.map(extractDatabaseEntry);
           return { content: [{ type: "text" as const, text: JSON.stringify(entries, null, 2) }] };
+        },
+      ),
+    ),
+  );
+
+  // 7. TOOL: CREATE DATABASE ITEM
+  server.registerTool(
+    "create_database_item",
+    {
+      description:
+        "Thêm 1 dòng (item/page) mới vào Notion Database. Chỉ cần truyền properties dạng đơn giản {'Tên cột': 'Giá trị', 'Số lượng': 5, 'Trạng thái': 'Done'} — tool tự map theo đúng schema Notion của database đó.",
+      inputSchema: {
+        databaseId: z.string().describe("UUID database Notion đích"),
+        properties: z.record(z.string(), z.unknown()).describe("Map tên cột -> giá trị (hoặc Notion property object chuẩn)"),
+        text: z.string().optional().describe("Nội dung đoạn văn ban đầu bên trong item (tùy chọn)"),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true },
+    },
+    withErrorHandling(
+      "create_database_item",
+      withAuthContext(
+        PROVIDER,
+        async (
+          { databaseId, properties, text }: { databaseId: string; properties: Record<string, unknown>; text?: string },
+          config: NotionConnectionConfig | undefined,
+        ) => {
+          assertValidNotionId(databaseId, "databaseId");
+          const mappedProps = await resolveDatabasePropertiesPayload(databaseId, properties, config);
+          const created = await notionFetch<NotionPage>("/pages", config, {
+            method: "POST",
+            body: JSON.stringify({
+              parent: { database_id: databaseId },
+              properties: mappedProps,
+              children: text ? [paragraphBlock(text)] : undefined,
+            }),
+          });
+          return { content: [{ type: "text" as const, text: JSON.stringify({ pageId: created.id, url: created.url }, null, 2) }] };
+        },
+      ),
+    ),
+  );
+
+  // 8. TOOL: UPDATE DATABASE ITEM
+  server.registerTool(
+    "update_database_item",
+    {
+      description: "Cập nhật property hoặc archive 1 dòng (page) trong Notion Database.",
+      inputSchema: {
+        pageId: z.string().describe("UUID dòng/page cần cập nhật"),
+        databaseId: z.string().optional().describe("UUID database (tùy chọn, tool tự lấy từ page nếu bỏ trống)"),
+        properties: z.record(z.string(), z.unknown()).optional(),
+        archived: z.boolean().optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true },
+    },
+    withErrorHandling(
+      "update_database_item",
+      withAuthContext(
+        PROVIDER,
+        async (
+          { pageId, databaseId, properties, archived }: { pageId: string; databaseId?: string; properties?: Record<string, unknown>; archived?: boolean },
+          config: NotionConnectionConfig | undefined,
+        ) => {
+          assertValidNotionId(pageId, "pageId");
+          const body: Record<string, unknown> = {};
+          if (archived !== undefined) body.archived = archived;
+          if (properties && Object.keys(properties).length > 0) {
+            let dbId = databaseId?.trim();
+            if (dbId) {
+              assertValidNotionId(dbId, "databaseId");
+            } else {
+              const pageInfo = await notionFetch<{ parent?: { database_id?: string } }>(`/pages/${pageId}`, config);
+              dbId = pageInfo.parent?.database_id;
+            }
+            if (!dbId) throw new ValidationError("Page này không thuộc Notion database nào để auto-map properties.");
+            body.properties = await resolveDatabasePropertiesPayload(dbId, properties, config);
+          }
+          const updated = await notionFetch<NotionPage>(`/pages/${pageId}`, config, {
+            method: "PATCH",
+            body: JSON.stringify(body),
+          });
+          return { content: [{ type: "text" as const, text: JSON.stringify({ pageId: updated.id, url: updated.url }, null, 2) }] };
         },
       ),
     ),

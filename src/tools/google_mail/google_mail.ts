@@ -1,11 +1,14 @@
 import * as fs from "node:fs";
+import * as path from "node:path";
 import { z } from "zod";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import {
+  buildRawMimeEmail,
   gmailFetch,
   decodeBase64Url,
   decodeBase64UrlBuffer,
   encodeBase64Url,
+  type MailAttachmentPayload,
   type GoogleMailConnectionConfig,
 } from "@/tools/google_mail/utils/google-mail-client.js";
 import {
@@ -18,6 +21,24 @@ import { withAuthContext } from "@/core/with-auth-context.js";
 
 const PROVIDER = "google_mail";
 const MAX_EMAIL_ATTACHMENT_BYTES = 10 * 1024 * 1024;
+const MAX_TOTAL_SEND_ATTACHMENTS_BYTES = 20 * 1024 * 1024;
+
+const ATTACHMENT_MIME_BY_EXT: Readonly<Record<string, string>> = {
+  ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  ".csv": "text/csv; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".png": "image/png",
+  ".pdf": "application/pdf",
+  ".md": "text/markdown; charset=utf-8",
+  ".txt": "text/plain; charset=utf-8",
+};
+
+interface SendEmailAttachmentArg {
+  turnId?: string;
+  filePath?: string;
+  workspaceOutputId?: string;
+  filename?: string;
+}
 
 interface GmailHeader {
   name: string;
@@ -248,15 +269,29 @@ export function registerGoogleMailTools(server: McpServer) {
     "send_email",
     {
       description:
-        "Gửi 1 email mới thay mặt user. Đây là hành động THAY ĐỔI dữ liệu thật (email sẽ thật sự được gửi đi) — chỉ dùng khi user rõ ràng muốn gửi email, không tự ý gửi khi chỉ đang hỏi thông tin hoặc soạn nội dung.",
+        "Gửi 1 email mới (hoặc trả lời đúng thread qua threadId) thay mặt user, hỗ trợ đính kèm file kết quả từ /tmp/artifacts hoặc workspaceOutputId. Chỉ dùng khi user rõ ràng muốn gửi email.",
       inputSchema: {
         to: z.string().describe("Email người nhận, nhiều người ngăn cách bởi dấu phẩy"),
         subject: z.string().describe("Tiêu đề email"),
         body: z.string().describe("Nội dung email (plain text)"),
         cc: z.string().optional().describe("Email CC, nhiều người ngăn cách bởi dấu phẩy"),
+        bcc: z.string().optional().describe("Email BCC, nhiều người ngăn cách bởi dấu phẩy"),
+        threadId: z.string().optional().describe("ID thread Gmail nếu muốn reply vào đúng luồng"),
+        inReplyTo: z.string().optional().describe("Message-ID RFC 2822 của email gốc cần trả lời"),
+        turnId: z.string().optional().describe("Turn ID mặc định nếu attachments không ghi turnId riêng"),
+        attachments: z
+          .array(
+            z.object({
+              turnId: z.string().optional(),
+              filePath: z.string().optional(),
+              workspaceOutputId: z.string().optional(),
+              filename: z.string().optional(),
+            }),
+          )
+          .max(10)
+          .optional()
+          .describe("Danh sách tệp đính kèm từ artifact hoặc workspaceOutputId (tối đa 20MB tổng)"),
       },
-      // Giai đoạn 3 (HITL) sẽ chặn thật dựa vào destructiveHint — ở đây chỉ
-      // mới đánh dấu, CHƯA có gate nào enforce.
       annotations: { readOnlyHint: false, destructiveHint: true },
     },
     withErrorHandling(
@@ -264,25 +299,61 @@ export function registerGoogleMailTools(server: McpServer) {
       withAuthContext(
         PROVIDER,
         async (
-          { to, subject, body, cc }: { to: string; subject: string; body: string; cc?: string },
+          args: {
+            to: string;
+            subject: string;
+            body: string;
+            cc?: string;
+            bcc?: string;
+            threadId?: string;
+            inReplyTo?: string;
+            turnId?: string;
+            attachments?: SendEmailAttachmentArg[];
+          },
           config: GoogleMailConnectionConfig | undefined,
         ) => {
-          const raw = [
-            `To: ${to}`,
-            ...(cc ? [`Cc: ${cc}`] : []),
-            `Subject: ${encodeMimeHeader(subject)}`,
-            "MIME-Version: 1.0",
-            "Content-Type: text/plain; charset=UTF-8",
-            "",
-            body,
-          ].join("\r\n");
+          const loadedAttachments: MailAttachmentPayload[] = [];
+          let totalBytes = 0;
+          for (const item of args.attachments ?? []) {
+            const tid = item.turnId?.trim() || args.turnId?.trim();
+            const fpath = item.filePath?.trim();
+            if (!tid || !fpath) {
+              throw new ValidationError("Mỗi mục attachment cần có filePath + turnId (hoặc workspaceOutputId đã pre-stage).");
+            }
+            const absPath = resolveSafeTurnFilePath(tid, fpath);
+            const buf = await fs.promises.readFile(absPath);
+            totalBytes += buf.length;
+            if (totalBytes > MAX_TOTAL_SEND_ATTACHMENTS_BYTES) {
+              throw new ValidationError("Tổng dung lượng tệp đính kèm vượt quá 20MB.");
+            }
+            const displayFilename = sanitizeArtifactFilename(item.filename?.trim() || path.basename(absPath));
+            const ext = path.extname(displayFilename).toLowerCase();
+            loadedAttachments.push({
+              filename: displayFilename,
+              mimeType: ATTACHMENT_MIME_BY_EXT[ext] ?? "application/octet-stream",
+              content: buf,
+            });
+          }
+          const raw = buildRawMimeEmail({
+            to: args.to,
+            subject: args.subject,
+            body: args.body,
+            cc: args.cc,
+            bcc: args.bcc,
+            inReplyTo: args.inReplyTo,
+            encodeHeader: encodeMimeHeader,
+            attachments: loadedAttachments,
+          });
+          const payload: Record<string, string> = { raw: encodeBase64Url(raw) };
+          if (args.threadId?.trim()) payload.threadId = args.threadId.trim();
 
           const result = await gmailFetch<GmailSendResult>("/messages/send", config, {
             method: "POST",
-            body: JSON.stringify({ raw: encodeBase64Url(raw) }),
+            body: JSON.stringify(payload),
           });
 
-          return { content: [{ type: "text" as const, text: `Đã gửi email tới ${to} (id: ${result.id})` }] };
+          const attachSummary = loadedAttachments.length > 0 ? `, đính kèm ${loadedAttachments.length} tệp` : "";
+          return { content: [{ type: "text" as const, text: `Đã gửi email tới ${args.to} (id: ${result.id}${attachSummary})` }] };
         },
       ),
     ),
