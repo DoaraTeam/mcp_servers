@@ -4,6 +4,7 @@ import * as os from "node:os";
 import { ValidationError } from "@/core/errors.js";
 
 const TURN_ID_REGEX = /^[a-zA-Z0-9_-]+$/;
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const CONTAINER_ARTIFACTS_PREFIX = "/tmp/artifacts/";
 const MAX_JSON_READ_BYTES = 20 * 1024 * 1024; // 20 MB ceiling for transformed matrices
 
@@ -39,6 +40,38 @@ export function resolveTurnHostMountPath(turnId: string): string {
   const hostBaseDir = process.env.ARTIFACTS_HOST_DIR?.trim();
   if (!hostBaseDir) return localTurnDir;
   return path.join(hostBaseDir, safeTurnId);
+}
+
+function isSafeRealDir(dirPath: string): boolean {
+  try {
+    const st = fs.lstatSync(dirPath);
+    return st.isDirectory() && !st.isSymbolicLink();
+  } catch {
+    return false;
+  }
+}
+
+export function resolveWorkspaceOutputsHostMountPath(
+  conversationId?: string,
+  turnId?: string,
+): string | null {
+  const hostBase = process.env.ARTIFACTS_HOST_DIR?.trim();
+  const baseDir = getArtifactsBaseDir();
+  if (conversationId && UUID_REGEX.test(conversationId.trim())) {
+    const rel = path.join("_workspaces", conversationId.trim(), "outputs");
+    const localDir = path.resolve(baseDir, rel);
+    if (localDir.startsWith(baseDir + path.sep) && isSafeRealDir(localDir)) {
+      return hostBase ? path.join(hostBase, rel) : localDir;
+    }
+  }
+  if (turnId && TURN_ID_REGEX.test(turnId.trim())) {
+    const safeTurn = turnId.trim();
+    const fallbackDir = path.resolve(baseDir, safeTurn, "_workspace_outputs");
+    if (fallbackDir.startsWith(baseDir + path.sep) && isSafeRealDir(fallbackDir)) {
+      return hostBase ? path.join(hostBase, safeTurn, "_workspace_outputs") : fallbackDir;
+    }
+  }
+  return null;
 }
 
 export function ensureTurnDir(turnId: string): string {

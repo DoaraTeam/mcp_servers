@@ -19,7 +19,7 @@ export function registerComputeTools(server: McpServer, ipcDispatcher?: ReadOnly
     "run_python",
     {
       description:
-        "Chạy code Python (có sẵn pandas, numpy, scipy, matplotlib [Agg], openpyxl, python-dateutil, pypdf + cryptography) trong Docker Sandbox cách ly mạng (--network=none — KHÔNG gọi `pip install` vì container offline). Khi truyền `turnId`, sandbox mount `/tmp/artifacts/{turnId}/` và nếu chạy thành công sẽ TỰ ĐỘNG trả kèm `artifacts` manifest. Hỗ trợ phân tích thống kê/anomaly/xu hướng (`scipy`) và xuất `chart_spec.json`, `analysis_insights.json`, ảnh biểu đồ `.png`/`.svg` hoặc `analysis_report.md` vào `/tmp/artifacts/{turnId}/`. Khi cần kéo nhiều nguồn chỉ đọc ngay trong sandbox, bật `enableIpc=true` (kèm `turnId`). Hãy gộp xử lý, ghi file output và print() tóm tắt vào 1 lần chạy duy nhất.",
+        "Chạy code Python (có sẵn pandas, numpy, scipy, matplotlib [Agg], openpyxl, python-dateutil, pypdf + cryptography) trong Docker Sandbox cách ly mạng (--network=none — KHÔNG gọi `pip install` vì container offline). Khi truyền `turnId`, sandbox mount `/tmp/artifacts/{turnId}/` (:rw) và tự động mount kho kết quả phiên `/workspace_outputs/` (:ro) nếu đã có kết quả từ lượt trước. Hãy đọc ảnh/báo cáo cũ tại `/workspace_outputs/<storedName>` (không vẽ lại nếu đã có sẵn) và ghi output mới vào `/tmp/artifacts/{turnId}/`. Khi cần kéo nhiều nguồn chỉ đọc ngay trong sandbox, bật `enableIpc=true` (kèm `turnId`).",
       inputSchema: {
         code: z
           .string()
@@ -76,6 +76,11 @@ export function registerComputeTools(server: McpServer, ipcDispatcher?: ReadOnly
         }
         const rawOwnerId = extra?.authInfo?.extra?.["ownerId"];
         const ownerId = typeof rawOwnerId === "string" ? rawOwnerId : undefined;
+        const rawConvId = extra?.authInfo?.extra?.["conversationId"];
+        const conversationId =
+          typeof rawConvId === "string" && rawConvId.trim().length > 0
+            ? rawConvId.trim()
+            : undefined;
         const allowedProviders = extractAllowedProvidersExtra(
           extra?.authInfo?.extra?.["allowedProviders"],
         );
@@ -87,8 +92,11 @@ export function registerComputeTools(server: McpServer, ipcDispatcher?: ReadOnly
         if (trimmedTurnId) {
           result = await runPythonSandboxed(code, timeoutMs, {
             turnId: trimmedTurnId,
+            ...(conversationId ? { conversationId } : {}),
             ...(enableIpc ? { enableIpc: true, onIpcCall } : {}),
           });
+        } else if (conversationId) {
+          result = await runPythonSandboxed(code, timeoutMs, { conversationId });
         } else {
           result = await runPythonSandboxed(code, timeoutMs);
         }

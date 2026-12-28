@@ -313,4 +313,28 @@ describe("runPythonSandboxed (Docker production sandbox)", () => {
       },
     ]);
   });
+
+  it("AC-4: mounts conversation outputs read-only at /workspace_outputs:ro when conversationId exists", async () => {
+    const convId = "11111111-1111-4111-8111-111111111111";
+    const outputsDir = path.join(tmpBase, "_workspaces", convId, "outputs");
+    fs.mkdirSync(outputsDir, { recursive: true });
+    process.env.ARTIFACTS_HOST_DIR = "/host/artifacts";
+
+    const child = createFakeChild();
+    mockSpawn.mockImplementationOnce(() => {
+      setImmediate(() => child.emit("close", 0));
+      return child;
+    });
+
+    await runPythonSandboxed("print('OK')", 5000, {
+      turnId: "turn-ro-mount",
+      conversationId: convId,
+    });
+
+    const spawnArgs = mockSpawn.mock.calls[0]?.[1] as string[];
+    const expectedOutputsMount = `${path.join("/host/artifacts", "_workspaces", convId, "outputs")}:/workspace_outputs:ro`;
+    const expectedTurnMount = `${path.join("/host/artifacts", "turn-ro-mount")}:/tmp/artifacts/turn-ro-mount:rw`;
+    expect(spawnArgs).toContain(expectedOutputsMount);
+    expect(spawnArgs).toContain(expectedTurnMount);
+  });
 });

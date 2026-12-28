@@ -197,12 +197,14 @@ export function registerGoogleDriveTools(server: McpServer) {
     "upload_artifact_file",
     {
       description:
-        "Upload file kết quả (.csv, .xlsx...) từ /tmp/artifacts/{turnId}/ lên Google Drive (VD xuất error_rows.csv sau ETL). Trả về id và webViewLink.",
+        "Upload file kết quả (.csv, .xlsx, .docx...) từ /tmp/artifacts/{turnId}/ lên Google Drive. Truyền `targetFileId` để GHI ĐÈ nội dung trực tiếp lên file/link Drive có sẵn thay vì tạo bản mới. Trả về id và webViewLink.",
       inputSchema: {
         turnId: z.string().describe("Turn ID chứa file cần upload"),
-        filePath: z.string().describe("Tên hoặc containerPath của file trong /tmp/artifacts/{turnId}/"),
-        driveFileName: z.string().optional().describe("Tên file hiển thị trên Google Drive (mặc định giữ nguyên tên gốc)"),
+        filePath: z.string().optional().describe("Tên hoặc containerPath của file trong /tmp/artifacts/{turnId}/"),
+        workspaceOutputId: z.string().optional().describe("ID tệp trong [KHO KẾT QUẢ CỦA PHIÊN] (Core tự pre-stage sang filePath trước khi chạy)"),
+        driveFileName: z.string().optional().describe("Tên file hiển thị trên Drive (bỏ trống khi dùng targetFileId sẽ giữ nguyên tên cũ trên Drive)"),
         folderId: z.string().optional().describe("ID folder đích trên Google Drive"),
+        targetFileId: z.string().optional().describe("ID file sẵn có trên Drive khi muốn ghi đè nội dung tại chỗ, giữ nguyên link cũ"),
         mimeType: z.string().optional().describe("MIME type (mặc định suy từ đuôi .csv / .xlsx)"),
       },
       annotations: { readOnlyHint: false, destructiveHint: true },
@@ -212,16 +214,43 @@ export function registerGoogleDriveTools(server: McpServer) {
       withAuthContext(
         PROVIDER,
         async (
-          args: { turnId: string; filePath: string; driveFileName?: string; folderId?: string; mimeType?: string },
+          args: {
+            turnId: string;
+            filePath?: string;
+            workspaceOutputId?: string;
+            driveFileName?: string;
+            folderId?: string;
+            targetFileId?: string;
+            mimeType?: string;
+          },
           config: GoogleDriveConnectionConfig | undefined,
         ) => {
-          const localPath = resolveSafeTurnFilePath(args.turnId, args.filePath);
+          const targetPath = args.filePath?.trim();
+          if (!targetPath) {
+            throw new ValidationError(
+              "Thiếu filePath (hoặc workspaceOutputId hợp lệ đã được pre-stage).",
+            );
+          }
+          const localPath = resolveSafeTurnFilePath(args.turnId, targetPath);
           const buffer = await fs.promises.readFile(localPath);
-          const targetName = sanitizeArtifactFilename(args.driveFileName?.trim() || path.basename(localPath));
+          const fallbackExtName = path.basename(localPath);
+          let uploadName: string | undefined;
+          if (args.driveFileName?.trim()) {
+            uploadName = sanitizeArtifactFilename(args.driveFileName.trim());
+          } else if (!args.targetFileId?.trim()) {
+            uploadName = sanitizeArtifactFilename(fallbackExtName);
+          }
           const inferredMime =
             args.mimeType?.trim() ||
-            (targetName.endsWith(".xlsx") ? XLSX_MIME : targetName.endsWith(".csv") ? "text/csv" : "application/octet-stream");
-          const uploaded = await uploadBinaryFile({ name: targetName, mimeType: inferredMime, buffer, config, folderId: args.folderId });
+            (fallbackExtName.endsWith(".xlsx") ? XLSX_MIME : fallbackExtName.endsWith(".csv") ? "text/csv" : "application/octet-stream");
+          const uploaded = await uploadBinaryFile({
+            name: uploadName,
+            mimeType: inferredMime,
+            buffer,
+            config,
+            folderId: args.folderId,
+            targetFileId: args.targetFileId,
+          });
           return { content: [{ type: "text" as const, text: JSON.stringify(uploaded, null, 2) }] };
         },
       ),

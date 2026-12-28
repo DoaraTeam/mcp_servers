@@ -26,7 +26,10 @@ vi.mock("@/tools/google_drive/utils/google-drive-client.js", () => ({
 import { registerGoogleDriveTools } from "@/tools/google_drive/google_drive.js";
 
 type ToolHandler = (args: unknown, extra: unknown) => Promise<{ content: { type: string; text: string }[]; isError?: boolean }>;
-type ToolConfig = { annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean } };
+type ToolConfig = {
+  inputSchema?: Record<string, unknown>;
+  annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
+};
 
 function registerAndCapture() {
   const tools = new Map<string, ToolHandler>();
@@ -229,5 +232,44 @@ describe("download_drive_file_to_artifacts & upload_artifact_file", () => {
       }),
     );
     expect(JSON.parse(res.content[0].text).id).toBe("drv-out-1");
+  });
+
+  it("forwards targetFileId to overwrite an existing Drive file while preserving original name unless overridden", async () => {
+    const turnDir = path.join(tmpBase, "turn-drive-3");
+    fs.mkdirSync(turnDir, { recursive: true });
+    fs.writeFileSync(path.join(turnDir, "report.xlsx"), "xlsx-bytes", "utf8");
+    mockUploadBinaryFile.mockResolvedValue({
+      id: "drv-existing",
+      name: "ATI_BOM.xlsx",
+      webViewLink: "https://docs.google.com/spreadsheets/d/drv-existing/edit",
+    });
+
+    const { tools } = registerAndCapture();
+    await tools.get("upload_artifact_file")!(
+      { turnId: "turn-drive-3", filePath: "report.xlsx", targetFileId: "drv-existing" },
+      EXTRA,
+    );
+
+    expect(mockUploadBinaryFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: undefined,
+        mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        targetFileId: "drv-existing",
+      }),
+    );
+  });
+
+  it("AC-3: exposes optional workspaceOutputId in upload_artifact_file schema and errors clearly without staged filePath", async () => {
+    const { tools, configs } = registerAndCapture();
+    const uploadConfig = configs.get("upload_artifact_file");
+    expect(uploadConfig?.inputSchema).toHaveProperty("workspaceOutputId");
+    expect(uploadConfig?.inputSchema).toHaveProperty("filePath");
+
+    const res = await tools.get("upload_artifact_file")!(
+      { turnId: "turn-no-prestage", workspaceOutputId: "out-11aa" },
+      EXTRA,
+    );
+    expect(res.isError).toBe(true);
+    expect(res.content[0]?.text).toContain("Thiếu filePath");
   });
 });

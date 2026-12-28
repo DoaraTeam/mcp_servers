@@ -123,20 +123,36 @@ export async function driveFetchBuffer(
   return buffer;
 }
 
-export async function uploadBinaryFile(params: {
-  name: string;
+export interface UploadBinaryFileParams {
+  name?: string;
   mimeType: string;
   buffer: Buffer;
   config: GoogleDriveConnectionConfig | undefined;
   folderId?: string;
-}): Promise<UploadedDriveFile> {
-  const { name, mimeType, buffer, config, folderId } = params;
+  targetFileId?: string;
+}
+
+export async function uploadBinaryFile(params: UploadBinaryFileParams): Promise<UploadedDriveFile> {
+  const { name, mimeType, buffer, config, folderId, targetFileId } = params;
   if (buffer.length > MAX_DRIVE_BINARY_BYTES) {
     throw new ValidationError(`File upload vượt quá giới hạn ${MAX_DRIVE_BINARY_BYTES} bytes.`);
   }
   const token = resolveToken(config);
   const boundary = "mcp_drive_binary_boundary";
-  const metadata = JSON.stringify({ name, ...(folderId ? { parents: [folderId] } : {}) });
+  const cleanTargetId = targetFileId?.trim();
+  let uploadUrl = `${DRIVE_UPLOAD_BASE}?uploadType=multipart&fields=id,name,webViewLink`;
+  let method: "POST" | "PATCH" = "POST";
+  const metadataObj: Record<string, unknown> = {};
+  if (name?.trim()) {
+    metadataObj.name = name.trim();
+  }
+  if (cleanTargetId) {
+    uploadUrl = `${DRIVE_UPLOAD_BASE}/${encodeURIComponent(cleanTargetId)}?uploadType=multipart&fields=id,name,webViewLink`;
+    method = "PATCH";
+  } else if (folderId) {
+    metadataObj.parents = [folderId];
+  }
+  const metadata = JSON.stringify(metadataObj);
 
   const headerPart = Buffer.from(
     `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${metadata}\r\n` +
@@ -146,8 +162,8 @@ export async function uploadBinaryFile(params: {
   const footerPart = Buffer.from(`\r\n--${boundary}--`, "utf8");
   const payload = Buffer.concat([headerPart, buffer, footerPart]);
 
-  const res = await fetch(`${DRIVE_UPLOAD_BASE}?uploadType=multipart&fields=id,name,webViewLink`, {
-    method: "POST",
+  const res = await fetch(uploadUrl, {
+    method,
     headers: {
       Authorization: `Bearer ${token}`,
       "Content-Type": `multipart/related; boundary=${boundary}`,

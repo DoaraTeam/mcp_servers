@@ -52,8 +52,18 @@ describe("ReadOnlyIpcDispatcher", () => {
 
     const blockedWrite = await exec({ id: "r2", tool: "google_sheets.batch_update_values", args: {} });
     expect(blockedWrite.ok).toBe(false);
-    expect(blockedWrite.error).toContain("PTC_FORBIDDEN_TOOL");
+    expect(blockedWrite.error).toContain("PTC_WRITE_TOOL_OUTSIDE_SANDBOX");
+    expect(blockedWrite.error).toContain("google_sheets.batch_update_values");
     expect(writeSpy).not.toHaveBeenCalled();
+
+    const blockedAliasWrite = await exec({
+      id: "r2b",
+      tool: "google_sheets_batch_update_values",
+      args: {},
+    });
+    expect(blockedAliasWrite.ok).toBe(false);
+    expect(blockedAliasWrite.error).toContain("PTC_WRITE_TOOL_OUTSIDE_SANDBOX");
+    expect(blockedAliasWrite.error).toContain("google_sheets.batch_update_values");
 
     const blockedCompute = await exec({ id: "r3", tool: "compute.run_python", args: {} });
     expect(blockedCompute.ok).toBe(false);

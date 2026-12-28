@@ -36,6 +36,18 @@ const MAX_IPC_CALLS_PER_RUN = 20;
 const IPC_CALL_TIMEOUT_MS = 15_000;
 const MAX_INLINE_IPC_CHARS = 500_000;
 
+function buildNonReadOnlyIpcError(
+  requestedTool: string,
+  canonicalWriteTool: string | undefined,
+  turnId?: string,
+): string {
+  if (canonicalWriteTool) {
+    const turnHint = turnId ?? "{turnId}";
+    return `PTC_WRITE_TOOL_OUTSIDE_SANDBOX: Tool ghi "${canonicalWriteTool}" chỉ bị chặn BÊN TRONG Python sandbox read-only (bạn vẫn có quyền gọi trực tiếp). Hãy lưu tệp ra /tmp/artifacts/${turnHint}/, kết thúc run_python rồi gọi thẳng ${canonicalWriteTool} ở ngoài sandbox (hệ thống sẽ bật Approval).`;
+  }
+  return `PTC_FORBIDDEN_TOOL: Tool "${requestedTool}" không tồn tại hoặc không phải read-only (bị chặn bởi Read-Only IPC Gate).`;
+}
+
 /**
  * Thu thập duy nhất các tool đánh dấu `readOnlyHint: true` (và không destructive)
  * từ các domain registrar hiện có để phục vụ Read-Only IPC Bridge cho Anthropic PTC
@@ -43,18 +55,23 @@ const MAX_INLINE_IPC_CHARS = 500_000;
  */
 export class ReadOnlyIpcDispatcher {
   private readonly readOnlyHandlers = new Map<string, ReadOnlyHandlerEntry>();
+  private readonly writeToolNames = new Map<string, string>();
 
   constructor(domainRegistrars: Readonly<Record<string, (server: McpServer) => void>>) {
     for (const [domain, register] of Object.entries(domainRegistrars)) {
       if (domain === "compute") continue;
       const collector = {
         registerTool: (name: string, meta: ToolMetaEntry, handler: RegisteredToolCallback) => {
+          const canonicalName = `${domain}.${name}`;
           const isStrictReadOnly =
             meta?.annotations?.readOnlyHint === true &&
             meta?.annotations?.destructiveHint !== true;
           if (isStrictReadOnly) {
-            this.readOnlyHandlers.set(`${domain}.${name}`, { domain, handler });
+            this.readOnlyHandlers.set(canonicalName, { domain, handler });
+            return;
           }
+          this.writeToolNames.set(canonicalName, canonicalName);
+          this.writeToolNames.set(`${domain}_${name}`, canonicalName);
         },
         registerPrompt: () => {},
         registerResource: () => {},
@@ -93,7 +110,11 @@ export class ReadOnlyIpcDispatcher {
         return {
           id: req.id,
           ok: false,
-          error: `PTC_FORBIDDEN_TOOL: Tool "${req.tool}" không tồn tại hoặc không phải read-only (bị chặn bởi Read-Only IPC Gate).`,
+          error: buildNonReadOnlyIpcError(
+            req.tool,
+            this.writeToolNames.get(req.tool),
+            params.turnId,
+          ),
         };
       }
 

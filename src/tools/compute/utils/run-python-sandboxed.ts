@@ -4,6 +4,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import {
   resolveSafeTurnFilePath,
   resolveTurnHostMountPath,
+  resolveWorkspaceOutputsHostMountPath,
   sanitizeTurnId,
 } from "@/core/turn-artifacts.js";
 import {
@@ -28,6 +29,7 @@ export interface PythonRunResult {
 
 export interface PythonSandboxOptions {
   turnId?: string;
+  conversationId?: string;
   image?: string;
   enableIpc?: boolean;
   onIpcCall?: PtcIpcExecutor;
@@ -50,6 +52,7 @@ function buildDockerArgs(
   image: string,
   turnId?: string,
   ipcNonce?: string,
+  conversationId?: string,
 ): string[] {
   const baseArgs = [
     "run",
@@ -62,6 +65,10 @@ function buildDockerArgs(
     `--cpus=${SANDBOX_CPU_LIMIT}`,
     `--memory=${SANDBOX_MEMORY_LIMIT}`,
   ];
+  const outputsHost = resolveWorkspaceOutputsHostMountPath(conversationId, turnId);
+  const outputsMount = outputsHost
+    ? ["-v", `${outputsHost}:/workspace_outputs:ro`]
+    : [];
 
   if (turnId && ipcNonce) {
     const safeTurnId = sanitizeTurnId(turnId);
@@ -75,6 +82,7 @@ function buildDockerArgs(
       `PTC_TURN_ID=${safeTurnId}`,
       "-v",
       `${hostMountPath}:/tmp/artifacts/${safeTurnId}:rw`,
+      ...outputsMount,
       image,
       "python",
       "/opt/sandbox_sdk/_ptc_runner.py",
@@ -91,13 +99,14 @@ function buildDockerArgs(
       `PTC_TURN_ID=${safeTurnId}`,
       "-v",
       `${hostMountPath}:/tmp/artifacts/${safeTurnId}:rw`,
+      ...outputsMount,
       image,
       "python",
       `/tmp/artifacts/${safeTurnId}/run_transform.py`,
     ];
   }
 
-  return [...baseArgs, "-i", image, "python", "-I", "-"];
+  return [...baseArgs, ...outputsMount, "-i", image, "python", "-I", "-"];
 }
 
 function createIpcStdoutProcessor(params: {
@@ -198,7 +207,12 @@ export async function runPythonSandboxed(
     await fs.promises.writeFile(scriptPath, code, { encoding: "utf8", mode: 0o600 });
   }
 
-  const dockerArgs = buildDockerArgs(image, turnId, ipcNonce);
+  const dockerArgs = buildDockerArgs(
+    image,
+    turnId,
+    ipcNonce,
+    options?.conversationId,
+  );
 
   return await new Promise<PythonRunResult>((resolve, reject) => {
     const child = spawn("docker", dockerArgs);

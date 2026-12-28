@@ -1,5 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { driveFetch, driveFetchText, uploadTextFile } from "@/tools/google_drive/utils/google-drive-client.js";
+import {
+  driveFetch,
+  driveFetchText,
+  uploadBinaryFile,
+  uploadTextFile,
+} from "@/tools/google_drive/utils/google-drive-client.js";
 import { AuthenticationError } from "@/core/errors.js";
 
 function jsonResponse(status: number, body: unknown): Response {
@@ -98,5 +103,58 @@ describe("uploadTextFile", () => {
   it("throws AuthenticationError when no access_token is present in config", async () => {
     await expect(uploadTextFile("note.txt", "hello", undefined)).rejects.toThrow(AuthenticationError);
     expect(fetch).not.toHaveBeenCalled();
+  });
+});
+
+describe("uploadBinaryFile", () => {
+  beforeEach(() => {
+    vi.stubGlobal("fetch", vi.fn());
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("uses POST with metadata name/parents when targetFileId is absent", async () => {
+    vi.mocked(fetch).mockResolvedValue(jsonResponse(200, { id: "new-1", name: "out.xlsx" }));
+
+    const file = await uploadBinaryFile({
+      name: "out.xlsx",
+      mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      buffer: Buffer.from("abc"),
+      config: { access_token: "at-1" },
+      folderId: "dir-1",
+    });
+
+    expect(file.id).toBe("new-1");
+    const [url, init] = vi.mocked(fetch).mock.calls[0];
+    expect(String(url)).toBe(
+      "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,webViewLink",
+    );
+    expect(init?.method).toBe("POST");
+    const bodyText = Buffer.from(init?.body as Uint8Array).toString("utf8");
+    expect(bodyText).toContain('"name":"out.xlsx"');
+    expect(bodyText).toContain('"parents":["dir-1"]');
+  });
+
+  it("uses PATCH against targetFileId and keeps existing Drive filename when name is omitted", async () => {
+    vi.mocked(fetch).mockResolvedValue(jsonResponse(200, { id: "drv-old", name: "Original.xlsx" }));
+
+    await uploadBinaryFile({
+      mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      buffer: Buffer.from("updated"),
+      config: { access_token: "at-1" },
+      targetFileId: "drv-old",
+      folderId: "ignored-on-patch",
+    });
+
+    const [url, init] = vi.mocked(fetch).mock.calls[0];
+    expect(String(url)).toBe(
+      "https://www.googleapis.com/upload/drive/v3/files/drv-old?uploadType=multipart&fields=id,name,webViewLink",
+    );
+    expect(init?.method).toBe("PATCH");
+    const bodyText = Buffer.from(init?.body as Uint8Array).toString("utf8");
+    expect(bodyText).toContain("\r\n\r\n{}\r\n");
+    expect(bodyText).not.toContain('"parents"');
   });
 });
