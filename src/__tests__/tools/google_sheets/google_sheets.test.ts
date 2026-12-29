@@ -40,7 +40,10 @@ vi.mock("@/core/turn-artifacts.js", () => ({
 import { registerGoogleSheetsTools } from "@/tools/google_sheets/google_sheets.js";
 
 type ToolHandler = (args: unknown, extra: unknown) => Promise<{ content: { type: string; text: string }[]; isError?: boolean }>;
-type ToolConfig = { annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean } };
+type ToolConfig = {
+  annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
+  _meta?: { destructiveWhenArgsPresent?: string[]; safeWhenArgsTrue?: string[] };
+};
 
 function registerAndCapture() {
   const tools = new Map<string, ToolHandler>();
@@ -216,11 +219,14 @@ describe("risk annotations (Giai đoạn 3 — Risk Gate đọc field này để
     }
   });
 
-  it("marks write/append/create tools with destructiveHint: true — runs UNGATED today, Risk Gate not built yet", () => {
+  it("marks write/delete/clear tools with destructiveHint: true and safe create/append/chart tools with destructiveHint: false", () => {
     const { configs } = registerAndCapture();
 
-    for (const name of ["write_sheet_values", "append_sheet_values", "create_spreadsheet"]) {
+    for (const name of ["write_sheet_values", "delete_sheet_tab", "clear_sheet_range"]) {
       expect(configs.get(name)?.annotations).toEqual({ readOnlyHint: false, destructiveHint: true });
+    }
+    for (const name of ["append_sheet_values", "create_spreadsheet", "create_sheet_tab", "add_chart"]) {
+      expect(configs.get(name)?.annotations).toEqual({ readOnlyHint: false, destructiveHint: false });
     }
   });
 });
@@ -285,10 +291,11 @@ describe("get_sheet_structure & batch_update_values", () => {
     expect(JSON.parse(res.content[0].text).updatedRanges).toEqual(["'Ledger'!A5:A6", "'Ledger'!C5:C6"]);
   });
 
-  it("marks both get_sheet_structure (readOnly) and batch_update_values (destructive)", () => {
+  it("marks get_sheet_structure (readOnly) and batch_update_values (destructive with _meta.safeWhenArgsTrue)", () => {
     const { configs } = registerAndCapture();
     expect(configs.get("get_sheet_structure")?.annotations).toEqual({ readOnlyHint: true });
     expect(configs.get("batch_update_values")?.annotations).toEqual({ readOnlyHint: false, destructiveHint: true });
+    expect(configs.get("batch_update_values")?._meta).toEqual({ safeWhenArgsTrue: ["createSheetIfMissing"] });
   });
 
   it("supports inspecting multiple tabs in a single get_sheet_structure call via sheetNames", async () => {

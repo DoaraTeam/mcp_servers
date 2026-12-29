@@ -129,9 +129,7 @@ export function registerGoogleDriveTools(server: McpServer) {
         content: z.string().describe("Nội dung text của file"),
         folderId: z.string().optional().describe("ID folder đích, để trống sẽ lưu vào My Drive"),
       },
-      // Giai đoạn 3 (HITL) sẽ chặn thật dựa vào destructiveHint — ở đây chỉ
-      // mới đánh dấu, CHƯA có gate nào enforce.
-      annotations: { readOnlyHint: false, destructiveHint: true },
+      annotations: { readOnlyHint: false, destructiveHint: false },
     },
     withErrorHandling(
       "upload_text_file",
@@ -220,6 +218,7 @@ export function registerGoogleDriveTools(server: McpServer) {
         convertToGoogleSheet: z.boolean().optional().describe("Convert file .xlsx/.csv sang Google Sheet native khi upload (hoặc cập nhật đè nếu targetFileId đã là Google Sheet)"),
       },
       annotations: { readOnlyHint: false, destructiveHint: true },
+      _meta: { destructiveWhenArgsPresent: ["targetFileId"] },
     },
     withErrorHandling(
       "upload_artifact_file",
@@ -290,7 +289,7 @@ export function registerGoogleDriveTools(server: McpServer) {
         name: z.string().describe("Tên thư mục mới"),
         parentFolderId: z.string().optional().describe("ID thư mục cha (bỏ trống sẽ tạo ở My Drive)"),
       },
-      annotations: { readOnlyHint: false, destructiveHint: true },
+      annotations: { readOnlyHint: false, destructiveHint: false },
     },
     withErrorHandling(
       "create_folder",

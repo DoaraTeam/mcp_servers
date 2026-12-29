@@ -268,7 +268,7 @@ export function registerNotionTools(server: McpServer) {
         title: z.string().describe("Tiêu đề của trang mới"),
         text: z.string().optional().describe("Nội dung text ban đầu của trang (tuỳ chọn)"),
       },
-      annotations: { readOnlyHint: false, destructiveHint: true },
+      annotations: { readOnlyHint: false, destructiveHint: false },
     },
     withErrorHandling(
       "create_page",
@@ -303,7 +303,7 @@ export function registerNotionTools(server: McpServer) {
         pageId: z.string().describe("ID của trang Notion cần thêm nội dung"),
         text: z.string().describe("Đoạn văn bản cần thêm vào cuối trang"),
       },
-      annotations: { readOnlyHint: false, destructiveHint: true },
+      annotations: { readOnlyHint: false, destructiveHint: false },
     },
     withErrorHandling(
       "append_page_content",
@@ -399,7 +399,7 @@ export function registerNotionTools(server: McpServer) {
         properties: z.record(z.string(), z.unknown()).describe("Map tên cột -> giá trị (hoặc Notion property object chuẩn)"),
         text: z.string().optional().describe("Nội dung đoạn văn ban đầu bên trong item (tùy chọn)"),
       },
-      annotations: { readOnlyHint: false, destructiveHint: true },
+      annotations: { readOnlyHint: false, destructiveHint: false },
     },
     withErrorHandling(
       "create_database_item",

@@ -596,7 +596,7 @@ export function registerGoogleSheetsTools(server: McpServer) {
           .array(z.array(z.union([z.string(), z.number(), z.boolean()])))
           .describe("Dữ liệu dạng bảng 2 chiều (mỗi phần tử con là 1 dòng mới)"),
       },
-      annotations: { readOnlyHint: false, destructiveHint: true },
+      annotations: { readOnlyHint: false, destructiveHint: false },
     },
     withErrorHandling(
       "append_sheet_values",
@@ -630,7 +630,7 @@ export function registerGoogleSheetsTools(server: McpServer) {
         title: z.string().describe("Tiêu đề của spreadsheet mới"),
         sheetTitle: z.string().optional().describe("Tên tab đầu tiên, mặc định 'Sheet1' nếu không truyền"),
       },
-      annotations: { readOnlyHint: false, destructiveHint: true },
+      annotations: { readOnlyHint: false, destructiveHint: false },
     },
     withErrorHandling(
       "create_spreadsheet",
@@ -717,6 +717,7 @@ export function registerGoogleSheetsTools(server: McpServer) {
         charts: z.array(chartEntrySchema).min(1).max(6).optional().describe("Tùy chọn chèn luôn 1..6 biểu đồ native từ dữ liệu vừa ghi trong cùng 1 lần duyệt (sourceSheetName/targetSheetName mặc định là sheetName đang ghi)"),
       },
       annotations: { readOnlyHint: false, destructiveHint: true },
+      _meta: { safeWhenArgsTrue: ["createSheetIfMissing"] },
     },
     withErrorHandling(
       "batch_update_values",
@@ -855,7 +856,7 @@ export function registerGoogleSheetsTools(server: McpServer) {
         frozenRowCount: z.number().int().min(0).max(20).optional(),
         ignoreIfExists: z.boolean().optional().describe("Trả thông tin tab cũ nếu đã tồn tại thay vì báo lỗi"),
       },
-      annotations: { readOnlyHint: false, destructiveHint: true },
+      annotations: { readOnlyHint: false, destructiveHint: false },
     },
     withErrorHandling(
       "create_sheet_tab",
@@ -946,7 +947,7 @@ export function registerGoogleSheetsTools(server: McpServer) {
         charts: z.array(chartEntrySchema).min(1).max(6).optional().describe("Mảng nhiều biểu đồ cần chèn cùng 1 lần duyệt"),
         createTargetSheetIfMissing: z.boolean().optional(),
       },
-      annotations: { readOnlyHint: false, destructiveHint: true },
+      annotations: { readOnlyHint: false, destructiveHint: false },
     },
     withErrorHandling(
       "add_chart",

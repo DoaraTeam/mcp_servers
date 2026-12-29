@@ -33,6 +33,7 @@ type ToolHandler = (args: unknown, extra: unknown) => Promise<{ content: { type:
 type ToolConfig = {
   inputSchema?: Record<string, unknown>;
   annotations?: { readOnlyHint?: boolean; destructiveHint?: boolean };
+  _meta?: { destructiveWhenArgsPresent?: string[]; safeWhenArgsTrue?: string[] };
 };
 
 function registerAndCapture() {
@@ -174,10 +175,14 @@ describe("risk annotations (Giai đoạn 3 — Risk Gate đọc field này để
     }
   });
 
-  it("marks upload_text_file with destructiveHint: true — runs UNGATED today, Risk Gate not built yet", () => {
+  it("marks safe creation tools with destructiveHint: false, move_file with destructiveHint: true, and upload_artifact_file with _meta", () => {
     const { configs } = registerAndCapture();
 
-    expect(configs.get("upload_text_file")?.annotations).toEqual({ readOnlyHint: false, destructiveHint: true });
+    expect(configs.get("upload_text_file")?.annotations).toEqual({ readOnlyHint: false, destructiveHint: false });
+    expect(configs.get("create_folder")?.annotations).toEqual({ readOnlyHint: false, destructiveHint: false });
+    expect(configs.get("move_file")?.annotations).toEqual({ readOnlyHint: false, destructiveHint: true });
+    expect(configs.get("upload_artifact_file")?.annotations).toEqual({ readOnlyHint: false, destructiveHint: true });
+    expect(configs.get("upload_artifact_file")?._meta).toEqual({ destructiveWhenArgsPresent: ["targetFileId"] });
   });
 });
 

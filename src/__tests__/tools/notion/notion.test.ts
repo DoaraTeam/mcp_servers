@@ -323,10 +323,13 @@ describe("risk annotations (Giai đoạn 3 — Risk Gate đọc field này để
     }
   });
 
-  it("marks create_page/append_page_content/update_block with destructiveHint: true — runs UNGATED today, Risk Gate not built yet", () => {
+  it("marks create/append tools with destructiveHint: false and update_block/update_database_item with destructiveHint: true", () => {
     const { configs } = registerAndCapture();
 
-    for (const name of ["create_page", "append_page_content", "update_block", "create_database_item", "update_database_item"]) {
+    for (const name of ["create_page", "append_page_content", "create_database_item"]) {
+      expect(configs.get(name)?.annotations).toEqual({ readOnlyHint: false, destructiveHint: false });
+    }
+    for (const name of ["update_block", "update_database_item"]) {
       expect(configs.get(name)?.annotations).toEqual({ readOnlyHint: false, destructiveHint: true });
     }
   });

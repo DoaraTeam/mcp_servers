@@ -190,11 +190,12 @@ describe("risk annotations (Giai đoạn 3 — Risk Gate đọc field này để
     expect(configs.get("get_document_content")?.annotations).toEqual({ readOnlyHint: true });
   });
 
-  it("marks append/create/replace tools with destructiveHint: true — runs UNGATED today, Risk Gate not built yet", () => {
+  it("marks append_document_text/create_document with destructiveHint: false and replace_document_text with destructiveHint: true", () => {
     const { configs } = registerAndCapture();
 
-    for (const name of ["append_document_text", "create_document", "replace_document_text"]) {
-      expect(configs.get(name)?.annotations).toEqual({ readOnlyHint: false, destructiveHint: true });
+    for (const name of ["append_document_text", "create_document"]) {
+      expect(configs.get(name)?.annotations).toEqual({ readOnlyHint: false, destructiveHint: false });
     }
+    expect(configs.get("replace_document_text")?.annotations).toEqual({ readOnlyHint: false, destructiveHint: true });
   });
 });

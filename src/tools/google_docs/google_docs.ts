@@ -61,9 +61,7 @@ export function registerGoogleDocsTools(server: McpServer) {
         documentId: z.string().describe("ID của document — nếu user đưa nguyên URL (VD https://docs.google.com/document/d/XXX/edit), CHỈ lấy đúng đoạn XXX giữa /d/ và /edit, KHÔNG lấy kèm phần ?gid=/#gid= hay bất kỳ phần nào khác của URL"),
         text: z.string().describe("Nội dung text cần thêm vào cuối tài liệu"),
       },
-      // Giai đoạn 3 (HITL) sẽ chặn thật dựa vào destructiveHint — ở đây chỉ
-      // mới đánh dấu, CHƯA có gate nào enforce.
-      annotations: { readOnlyHint: false, destructiveHint: true },
+      annotations: { readOnlyHint: false, destructiveHint: false },
     },
     withErrorHandling(
       "append_document_text",
@@ -89,9 +87,7 @@ export function registerGoogleDocsTools(server: McpServer) {
         title: z.string().describe("Tiêu đề của document mới"),
         text: z.string().optional().describe("Nội dung text ban đầu của document (tuỳ chọn)"),
       },
-      // Giai đoạn 3 (HITL) sẽ chặn thật dựa vào destructiveHint — ở đây chỉ
-      // mới đánh dấu, CHƯA có gate nào enforce.
-      annotations: { readOnlyHint: false, destructiveHint: true },
+      annotations: { readOnlyHint: false, destructiveHint: false },
     },
     withErrorHandling(
       "create_document",
