@@ -373,4 +373,73 @@ describe("download_drive_file_to_artifacts & upload_artifact_file", () => {
     expect(JSON.parse((await tools.get("create_folder")!({ name: "Exports" }, EXTRA)).content[0].text).id).toBe("dir-9");
     expect(JSON.parse((await tools.get("move_file")!({ fileId: "f-1", targetFolderId: "dir-9" }, EXTRA)).content[0].text).parents).toEqual(["dir-9"]);
   });
+
+  it("converts .docx to Google Docs when convertToGoogleDoc=true and rejects conflicting flags", async () => {
+    const turnDir = path.join(tmpBase, "turn-drive-doc");
+    fs.mkdirSync(turnDir, { recursive: true });
+    fs.writeFileSync(path.join(turnDir, "report.docx"), "PK-docx", "utf8");
+    mockUploadBinaryFile.mockResolvedValue({
+      id: "gd-1",
+      name: "report.docx",
+      webViewLink: "https://docs.google.com/document/d/gd-1/edit",
+    });
+
+    const { tools } = registerAndCapture();
+    const okRes = await tools.get("upload_artifact_file")!(
+      { turnId: "turn-drive-doc", filePath: "report.docx", convertToGoogleDoc: true },
+      EXTRA,
+    );
+    expect(mockUploadBinaryFile).toHaveBeenCalledWith(
+      expect.objectContaining({
+        mimeType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        targetMimeType: "application/vnd.google-apps.document",
+      }),
+    );
+    expect(JSON.parse(okRes.content[0].text).id).toBe("gd-1");
+
+    const conflictRes = await tools.get("upload_artifact_file")!(
+      {
+        turnId: "turn-drive-doc",
+        filePath: "report.docx",
+        convertToGoogleDoc: true,
+        convertToGoogleSheet: true,
+      },
+      EXTRA,
+    );
+    expect(conflictRes.isError).toBe(true);
+    expect(conflictRes.content[0]?.text).toContain("tối đa một trong hai cờ");
+  });
+
+  it("exports Google Doc to .pdf into artifacts and blocks incompatible format", async () => {
+    const turnDir = path.join(tmpBase, "turn-drive-export");
+    fs.mkdirSync(turnDir, { recursive: true });
+    mockDriveFetch.mockResolvedValue({
+      id: "gdoc-1",
+      name: "Hop_dong_Q3",
+      mimeType: "application/vnd.google-apps.document",
+    });
+    mockDriveFetchBuffer.mockResolvedValue(Buffer.from("%PDF-1.7 test"));
+
+    const { tools } = registerAndCapture();
+    const okRes = await tools.get("export_google_file_to_artifacts")!(
+      { fileId: "gdoc-1", turnId: "turn-drive-export", format: "pdf" },
+      EXTRA,
+    );
+    const parsed = JSON.parse(okRes.content[0].text) as {
+      status: string;
+      filename: string;
+      mimeType: string;
+    };
+    expect(parsed.status).toBe("exported_to_artifacts");
+    expect(parsed.filename).toBe("Hop_dong_Q3.pdf");
+    expect(parsed.mimeType).toBe("application/pdf");
+    expect(fs.existsSync(path.join(turnDir, "Hop_dong_Q3.pdf"))).toBe(true);
+
+    const badRes = await tools.get("export_google_file_to_artifacts")!(
+      { fileId: "gdoc-1", turnId: "turn-drive-export", format: "xlsx" },
+      EXTRA,
+    );
+    expect(badRes.isError).toBe(true);
+    expect(badRes.content[0]?.text).toContain("chỉ xuất được sang pdf hoặc docx");
+  });
 });

@@ -60,7 +60,8 @@ const DOMAIN_DEFINITIONS: Record<string, DomainDefinition> = {
   google_docs: {
     register: registerGoogleDocsTools,
     label: "Google Docs",
-    description: "Đọc và chỉnh sửa nội dung tài liệu Google Docs.",
+    description:
+      "Đọc nội dung Google Docs (kể cả bảng, heading dạng Markdown), tạo mới từ Markdown/HTML có định dạng và chỉnh sửa tài liệu.",
     authType: "oauth2",
   },
   google_mail: {
@@ -96,7 +97,8 @@ const DOMAIN_DEFINITIONS: Record<string, DomainDefinition> = {
   compute: {
     register: registerComputeTools,
     label: "Python Compute",
-    description: "Chạy code Python trong Docker Sandbox cách ly mạng (--network=none) để xử lý CSV/Excel và tính toán chính xác.",
+    description:
+      "Chạy code Python trong Docker Sandbox cách ly mạng (--network=none) để tính toán chính xác, phân tích thống kê, vẽ biểu đồ, và tạo/xuất tài liệu PDF tiếng Việt, Word (.docx), Excel (.xlsx).",
     authType: "system",
   },
   playwright: {

@@ -24,8 +24,36 @@ import { withAuthContext } from "@/core/with-auth-context.js";
 const PROVIDER = "google_drive";
 const GOOGLE_NATIVE_PREFIX = "application/vnd.google-apps.";
 const GOOGLE_SHEETS_MIME = "application/vnd.google-apps.spreadsheet";
+const GOOGLE_DOCS_MIME = "application/vnd.google-apps.document";
 const XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+const DOCX_MIME =
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+const PDF_MIME = "application/pdf";
 const CONVERTIBLE_SHEET_EXTS = new Set([".xlsx", ".xls", ".csv", ".tsv", ".ods"]);
+const CONVERTIBLE_DOC_EXTS = new Set([".docx", ".doc", ".md", ".html", ".htm", ".txt", ".rtf"]);
+const MIME_BY_ARTIFACT_EXT: Readonly<Record<string, string>> = {
+  ".xlsx": XLSX_MIME,
+  ".docx": DOCX_MIME,
+  ".pdf": PDF_MIME,
+  ".csv": "text/csv",
+  ".tsv": "text/tab-separated-values",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".md": "text/markdown",
+  ".html": "text/html",
+  ".txt": "text/plain",
+  ".json": "application/json",
+};
+const EXPORT_FORMAT_CONFIG: Readonly<
+  Record<"pdf" | "docx" | "xlsx" | "csv", { mimeType: string; ext: string }>
+> = {
+  pdf: { mimeType: PDF_MIME, ext: ".pdf" },
+  docx: { mimeType: DOCX_MIME, ext: ".docx" },
+  xlsx: { mimeType: XLSX_MIME, ext: ".xlsx" },
+  csv: { mimeType: "text/csv", ext: ".csv" },
+};
 // Giới hạn để tránh tràn context LLM — file lớn hơn chỉ trả metadata + link.
 const MAX_CONTENT_CHARS = 100_000;
 
@@ -201,12 +229,12 @@ export function registerGoogleDriveTools(server: McpServer) {
     ),
   );
 
-  // 5. TOOL: UPLOAD ARTIFACT FILE TO DRIVE (đẩy file error_rows.csv / file sạch từ đĩa lên Drive)
+  // 5. TOOL: UPLOAD ARTIFACT FILE TO DRIVE (đẩy file kết quả .xlsx/.docx/.pdf/.csv/.png lên Drive)
   server.registerTool(
     "upload_artifact_file",
     {
       description:
-        "Upload file kết quả (.csv, .xlsx, .png...) từ /tmp/artifacts/{turnId}/ lên Google Drive (tối đa 25MB). Bật `convertToGoogleSheet=true` để upload .xlsx/.csv thành Google Spreadsheet giữ nguyên format/màu/width/nhiều tab gốc. Truyền `targetFileId` để GHI ĐÈ trực tiếp lên link Drive có sẵn (giữ `convertToGoogleSheet=true` khi file đích vốn đã là Google Sheet; không bật nếu file đích là .xlsx/.csv thường).",
+        "Upload file kết quả (.csv, .xlsx, .docx, .pdf, .png, .md...) từ /tmp/artifacts/{turnId}/ lên Google Drive (tối đa 25MB). Bật `convertToGoogleSheet=true` để upload .xlsx/.csv thành Google Spreadsheet giữ nguyên format; bật `convertToGoogleDoc=true` để upload .docx/.md/.html/.txt thành Google Doc giữ nguyên định dạng. Truyền `targetFileId` để GHI ĐÈ trực tiếp lên link Drive có sẵn.",
       inputSchema: {
         turnId: z.string().describe("Turn ID chứa file cần upload"),
         filePath: z.string().optional().describe("Tên hoặc containerPath của file trong /tmp/artifacts/{turnId}/"),
@@ -214,8 +242,9 @@ export function registerGoogleDriveTools(server: McpServer) {
         driveFileName: z.string().optional().describe("Tên file hiển thị trên Drive (bỏ trống khi dùng targetFileId sẽ giữ nguyên tên cũ trên Drive)"),
         folderId: z.string().optional().describe("ID folder đích trên Google Drive"),
         targetFileId: z.string().optional().describe("ID file sẵn có trên Drive khi muốn ghi đè nội dung tại chỗ, giữ nguyên link cũ"),
-        mimeType: z.string().optional().describe("MIME type (mặc định suy từ đuôi .csv / .xlsx)"),
-        convertToGoogleSheet: z.boolean().optional().describe("Convert file .xlsx/.csv sang Google Sheet native khi upload (hoặc cập nhật đè nếu targetFileId đã là Google Sheet)"),
+        mimeType: z.string().optional().describe("MIME type (mặc định tự suy từ đuôi .xlsx/.docx/.pdf/.csv/.png/.md/.html/.txt)"),
+        convertToGoogleSheet: z.boolean().optional().describe("Convert file .xlsx/.csv sang Google Sheet native khi upload"),
+        convertToGoogleDoc: z.boolean().optional().describe("Convert file .docx/.md/.html/.txt sang Google Doc native khi upload"),
       },
       annotations: { readOnlyHint: false, destructiveHint: true },
       _meta: { destructiveWhenArgsPresent: ["targetFileId"] },
@@ -234,6 +263,7 @@ export function registerGoogleDriveTools(server: McpServer) {
             targetFileId?: string;
             mimeType?: string;
             convertToGoogleSheet?: boolean;
+            convertToGoogleDoc?: boolean;
           },
           config: GoogleDriveConnectionConfig | undefined,
         ) => {
@@ -247,9 +277,19 @@ export function registerGoogleDriveTools(server: McpServer) {
           const buffer = await fs.promises.readFile(localPath);
           const fallbackExtName = path.basename(localPath);
           const ext = path.extname(fallbackExtName).toLowerCase();
+          if (args.convertToGoogleSheet && args.convertToGoogleDoc) {
+            throw new ValidationError(
+              "Chỉ được bật tối đa một trong hai cờ convertToGoogleSheet hoặc convertToGoogleDoc.",
+            );
+          }
           if (args.convertToGoogleSheet && !CONVERTIBLE_SHEET_EXTS.has(ext)) {
             throw new ValidationError(
               `Chỉ file bảng tính (.xlsx, .xls, .csv, .tsv, .ods) mới bật được convertToGoogleSheet (nhận "${fallbackExtName}").`,
+            );
+          }
+          if (args.convertToGoogleDoc && !CONVERTIBLE_DOC_EXTS.has(ext)) {
+            throw new ValidationError(
+              `Chỉ file tài liệu (.docx, .doc, .md, .html, .txt, .rtf) mới bật được convertToGoogleDoc (nhận "${fallbackExtName}").`,
             );
           }
           let uploadName: string | undefined;
@@ -258,12 +298,13 @@ export function registerGoogleDriveTools(server: McpServer) {
           } else if (!args.targetFileId?.trim()) {
             uploadName = sanitizeArtifactFilename(fallbackExtName);
           }
-          let inferredMime = args.mimeType?.trim();
-          if (!inferredMime) {
-            if (ext === ".xlsx") inferredMime = XLSX_MIME;
-            else if (ext === ".csv") inferredMime = "text/csv";
-            else if (ext === ".png") inferredMime = "image/png";
-            else inferredMime = "application/octet-stream";
+          const inferredMime =
+            args.mimeType?.trim() || MIME_BY_ARTIFACT_EXT[ext] || "application/octet-stream";
+          let targetMimeType: string | undefined;
+          if (args.convertToGoogleSheet) {
+            targetMimeType = GOOGLE_SHEETS_MIME;
+          } else if (args.convertToGoogleDoc) {
+            targetMimeType = GOOGLE_DOCS_MIME;
           }
           const uploaded = await uploadBinaryFile({
             name: uploadName,
@@ -272,9 +313,104 @@ export function registerGoogleDriveTools(server: McpServer) {
             config,
             folderId: args.folderId,
             targetFileId: args.targetFileId,
-            targetMimeType: args.convertToGoogleSheet ? GOOGLE_SHEETS_MIME : undefined,
+            targetMimeType,
           });
           return { content: [{ type: "text" as const, text: JSON.stringify(uploaded, null, 2) }] };
+        },
+      ),
+    ),
+  );
+
+  // 5b. TOOL: EXPORT GOOGLE DOC / SHEET TO ARTIFACTS (.pdf, .docx, .xlsx, .csv)
+  server.registerTool(
+    "export_google_file_to_artifacts",
+    {
+      description:
+        "Xuất 1 Google Doc hoặc Google Sheet sang tệp .pdf, .docx, .xlsx hoặc .csv và lưu trực tiếp vào /tmp/artifacts/{turnId}/ để người dùng bấm tải xuống hoặc đính kèm email.",
+      inputSchema: {
+        fileId: z.string().describe("ID của Google Doc hoặc Google Sheet trên Drive"),
+        turnId: z.string().describe("Turn ID để lưu vào /tmp/artifacts/{turnId}/"),
+        format: z
+          .enum(["pdf", "docx", "xlsx", "csv"])
+          .describe("Định dạng đích: pdf/docx (cho Google Doc) hoặc pdf/xlsx/csv (cho Google Sheet)"),
+        filename: z
+          .string()
+          .optional()
+          .describe("Tên tệp đầu ra (mặc định tự tạo từ tên gốc trên Drive + đuôi tương ứng)"),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    withErrorHandling(
+      "export_google_file_to_artifacts",
+      withAuthContext(
+        PROVIDER,
+        async (
+          {
+            fileId,
+            turnId,
+            format,
+            filename,
+          }: {
+            fileId: string;
+            turnId: string;
+            format: "pdf" | "docx" | "xlsx" | "csv";
+            filename?: string;
+          },
+          config: GoogleDriveConnectionConfig | undefined,
+        ) => {
+          const safeTurnId = sanitizeTurnId(turnId);
+          const meta = await driveFetch<DriveFile>(
+            `/files/${encodeURIComponent(fileId)}?fields=id,name,mimeType`,
+            config,
+          );
+          if (!meta.mimeType.startsWith(GOOGLE_NATIVE_PREFIX)) {
+            throw new ValidationError(
+              `File "${meta.name}" không phải tài liệu Google native (${meta.mimeType}) — hãy dùng download_drive_file_to_artifacts.`,
+            );
+          }
+          if (meta.mimeType === GOOGLE_DOCS_MIME && (format === "xlsx" || format === "csv")) {
+            throw new ValidationError(
+              `Google Doc "${meta.name}" chỉ xuất được sang pdf hoặc docx (không hỗ trợ ${format}).`,
+            );
+          }
+          if (meta.mimeType === GOOGLE_SHEETS_MIME && format === "docx") {
+            throw new ValidationError(
+              `Google Sheet "${meta.name}" chỉ xuất được sang pdf, xlsx hoặc csv (không hỗ trợ docx).`,
+            );
+          }
+          const exportCfg = EXPORT_FORMAT_CONFIG[format];
+          const baseName = filename?.trim() || meta.name;
+          let finalRawName = baseName;
+          if (!baseName.toLowerCase().endsWith(exportCfg.ext)) {
+            finalRawName = `${baseName}${exportCfg.ext}`;
+          }
+          const safeName = sanitizeArtifactFilename(finalRawName);
+          const targetPath = resolveSafeTurnFilePath(safeTurnId, safeName);
+          const buffer = await driveFetchBuffer(
+            `/files/${encodeURIComponent(fileId)}/export?mimeType=${encodeURIComponent(exportCfg.mimeType)}`,
+            config,
+          );
+          await fs.promises.writeFile(targetPath, buffer);
+          return {
+            content: [
+              {
+                type: "text" as const,
+                text: JSON.stringify(
+                  {
+                    status: "exported_to_artifacts",
+                    turnId: safeTurnId,
+                    filename: safeName,
+                    containerPath: `/tmp/artifacts/${safeTurnId}/${safeName}`,
+                    byteSize: buffer.length,
+                    mimeType: exportCfg.mimeType,
+                    sourceMimeType: meta.mimeType,
+                  },
+                  null,
+                  2,
+                ),
+              },
+            ],
+          };
         },
       ),
     ),

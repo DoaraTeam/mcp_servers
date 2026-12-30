@@ -19,7 +19,7 @@ export function registerComputeTools(server: McpServer, ipcDispatcher?: ReadOnly
     "run_python",
     {
       description:
-        "Chạy code Python (có sẵn pandas, numpy, scipy, matplotlib [Agg], openpyxl, python-dateutil, pypdf + cryptography) trong Docker Sandbox cách ly mạng (--network=none — KHÔNG gọi `pip install` vì container offline). Khi truyền `turnId`, sandbox mount `/tmp/artifacts/{turnId}/` (:rw) và tự động mount kho kết quả phiên `/workspace_outputs/` (:ro) nếu đã có kết quả từ lượt trước. Hãy đọc ảnh/báo cáo cũ tại `/workspace_outputs/<storedName>` (không vẽ lại nếu đã có sẵn) và ghi output mới vào `/tmp/artifacts/{turnId}/`. Khi cần kéo nhiều nguồn chỉ đọc ngay trong sandbox, bật `enableIpc=true` (kèm `turnId`).",
+        "Chạy code Python (có sẵn pandas, numpy, scipy, matplotlib [Agg], openpyxl, python-dateutil, pypdf, cryptography, weasyprint [HTML->PDF tiếng Việt], python-docx [.docx]) trong Docker Sandbox cách ly mạng (--network=none — KHÔNG gọi `pip install` vì container offline). Khi truyền `turnId`, sandbox mount `/tmp/artifacts/{turnId}/` (:rw) và tự động mount kho kết quả phiên `/workspace_outputs/` (:ro) nếu đã có kết quả từ lượt trước. Hãy đọc ảnh/báo cáo cũ tại `/workspace_outputs/<storedName>` (không vẽ lại nếu đã có sẵn) và ghi output mới vào `/tmp/artifacts/{turnId}/`. Khi cần kéo nhiều nguồn chỉ đọc ngay trong sandbox, bật `enableIpc=true` (kèm `turnId`).",
       inputSchema: {
         code: z
           .string()

@@ -194,7 +194,7 @@ export async function uploadBinaryFile(params: UploadBinaryFileParams): Promise<
       const existingMimeLabel = existing.mimeType ?? "unknown";
       const targetLabel = existing.name ?? cleanTargetId;
       throw new ValidationError(
-        `Không thể đổi mimeType của "${targetLabel}" (${existingMimeLabel}) sang "${cleanTargetMime}" khi ghi đè targetFileId — hãy bỏ convertToGoogleSheet để giữ định dạng gốc hoặc bỏ targetFileId để tạo Google Sheet mới.`,
+        `Không thể đổi mimeType của "${targetLabel}" (${existingMimeLabel}) sang "${cleanTargetMime}" khi ghi đè targetFileId — hãy bỏ convertToGoogleSheet/convertToGoogleDoc để giữ định dạng gốc hoặc bỏ targetFileId để tạo file mới.`,
       );
     }
   }

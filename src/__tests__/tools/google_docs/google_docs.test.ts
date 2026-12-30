@@ -3,6 +3,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 
 const mockGetAuthContextByProvider = vi.hoisted(() => vi.fn());
 const mockDocsFetch = vi.hoisted(() => vi.fn());
+const mockCreateGoogleDocFromHtml = vi.hoisted(() => vi.fn());
 
 vi.mock("@/core/mcp-auth-client.js", () => ({
   getAuthContextByProvider: mockGetAuthContextByProvider,
@@ -10,6 +11,7 @@ vi.mock("@/core/mcp-auth-client.js", () => ({
 
 vi.mock("@/tools/google_docs/utils/google-docs-client.js", () => ({
   docsFetch: mockDocsFetch,
+  createGoogleDocFromHtml: mockCreateGoogleDocFromHtml,
 }));
 
 import { registerGoogleDocsTools } from "@/tools/google_docs/google_docs.js";
@@ -25,8 +27,6 @@ function registerAndCapture() {
       tools.set(name, handler);
       configs.set(name, config);
     },
-    // registerGoogleDocsTools() cũng đăng ký 1 prompt (không liên quan tới
-    // các test ở đây, chỉ cần no-op để hàm chạy hết được mà không throw).
     registerPrompt: () => {},
   } as unknown as McpServer;
   registerGoogleDocsTools(server);
@@ -37,11 +37,13 @@ const EXTRA = { authInfo: { extra: { ownerId: "user-1" } } };
 
 beforeEach(() => {
   vi.clearAllMocks();
+  mockDocsFetch.mockReset();
+  mockCreateGoogleDocFromHtml.mockReset();
   mockGetAuthContextByProvider.mockResolvedValue({ access_token: "at-abc" });
 });
 
 describe("get_document_content", () => {
-  it("extracts plain text from the nested paragraph/textRun structure", async () => {
+  it("extracts Markdown text and tables from the nested Google Doc structure", async () => {
     mockDocsFetch.mockResolvedValue({
       title: "Notes",
       body: {
@@ -55,7 +57,7 @@ describe("get_document_content", () => {
     const result = await tools.get("get_document_content")!({ documentId: "doc-1" }, EXTRA);
 
     expect(mockDocsFetch).toHaveBeenCalledWith("/doc-1", { access_token: "at-abc" });
-    expect(result.content[0].text).toBe("# Notes\n\nHello world\n");
+    expect(result.content[0].text).toBe("# Notes\n\nHello world");
   });
 
   it("falls back to the documentId as heading when the doc has no title", async () => {
@@ -69,11 +71,14 @@ describe("get_document_content", () => {
 });
 
 describe("append_document_text", () => {
-  it("sends an insertText request targeting endOfSegmentLocation", async () => {
+  it("sends plain insertText targeting endOfSegmentLocation when format='plain'", async () => {
     mockDocsFetch.mockResolvedValue({});
 
     const { tools } = registerAndCapture();
-    const result = await tools.get("append_document_text")!({ documentId: "doc-1", text: "more text" }, EXTRA);
+    const result = await tools.get("append_document_text")!(
+      { documentId: "doc-1", text: "more text", format: "plain" },
+      EXTRA,
+    );
 
     expect(mockDocsFetch).toHaveBeenCalledWith(
       "/doc-1:batchUpdate",
@@ -82,10 +87,64 @@ describe("append_document_text", () => {
     );
     expect(result.content[0].text).toBe("Đã thêm nội dung vào cuối document");
   });
+
+  it("formats Markdown headings and styles by default when appending", async () => {
+    mockDocsFetch
+      .mockResolvedValueOnce({ body: { content: [{ startIndex: 1, endIndex: 10 }] } })
+      .mockResolvedValueOnce({});
+
+    const { tools } = registerAndCapture();
+    const result = await tools.get("append_document_text")!(
+      { documentId: "doc-1", text: "## Kết luận\n- Đạt **100%**" },
+      EXTRA,
+    );
+
+    expect(mockDocsFetch).toHaveBeenNthCalledWith(1, "/doc-1", { access_token: "at-abc" });
+    expect(mockDocsFetch).toHaveBeenNthCalledWith(
+      2,
+      "/doc-1:batchUpdate",
+      { access_token: "at-abc" },
+      expect.objectContaining({ method: "POST" }),
+    );
+    const bodyArg = JSON.parse(mockDocsFetch.mock.calls[1][2].body as string) as {
+      requests: Record<string, unknown>[];
+    };
+    expect(bodyArg.requests.some((r) => "updateParagraphStyle" in r)).toBe(true);
+    expect(bodyArg.requests.some((r) => "createParagraphBullets" in r)).toBe(true);
+    expect(result.content[0].text).toBe("Đã thêm nội dung có định dạng vào cuối document");
+  });
 });
 
 describe("create_document", () => {
-  it("creates the document with the given title, then appends the initial text and returns the doc link", async () => {
+  it("imports Markdown via HTML upload when initial content is provided", async () => {
+    mockCreateGoogleDocFromHtml.mockResolvedValueOnce({
+      id: "new-doc-html-1",
+      name: "mcp",
+      webViewLink: "https://docs.google.com/document/d/new-doc-html-1/edit",
+    });
+
+    const { tools } = registerAndCapture();
+    const result = await tools.get("create_document")!(
+      { title: "mcp", markdown: "# Tiêu đề\n\n| A | B |\n| --- | --- |\n| 1 | 2 |", folderId: "folder-1" },
+      EXTRA,
+    );
+
+    expect(mockCreateGoogleDocFromHtml).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: "mcp",
+        folderId: "folder-1",
+        config: { access_token: "at-abc" },
+        html: expect.stringContaining("<table>"),
+      }),
+    );
+    expect(result.content[0].text).toBe(
+      'Đã tạo document "mcp": https://docs.google.com/document/d/new-doc-html-1/edit',
+    );
+  });
+
+  it("falls back to Docs API batchUpdate when HTML import returns 403", async () => {
+    const err403 = Object.assign(new Error("403 Forbidden"), { status: 403 });
+    mockCreateGoogleDocFromHtml.mockRejectedValueOnce(err403);
     mockDocsFetch
       .mockResolvedValueOnce({ documentId: "new-doc-1", title: "mcp" })
       .mockResolvedValueOnce({});
@@ -101,7 +160,7 @@ describe("create_document", () => {
       2,
       "/new-doc-1:batchUpdate",
       { access_token: "at-abc" },
-      { method: "POST", body: JSON.stringify({ requests: [{ insertText: { endOfSegmentLocation: {}, text: "nội dung ban đầu" } }] }) },
+      expect.objectContaining({ method: "POST" }),
     );
     expect(result.content[0].text).toBe('Đã tạo document "mcp": https://docs.google.com/document/d/new-doc-1/edit');
   });
