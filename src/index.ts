@@ -21,6 +21,7 @@ import { registerSlackTools } from "@/tools/slack/slack.js";
 import { registerNotionTools } from "@/tools/notion/notion.js";
 import { registerComputeTools } from "@/tools/compute/compute.js";
 import { registerPlaywrightTools } from "@/tools/playwright/playwright.js";
+import { registerWebSearchTools } from "@/tools/web_search/web_search.js";
 import { ReadOnlyIpcDispatcher } from "@/tools/compute/utils/ptc-ipc-bridge.js";
 import { createLogger } from "@/core/logger.js";
 import { startRelayOutboundMode } from "@/tools/relay/start-relay.js";
@@ -99,6 +100,13 @@ const DOMAIN_DEFINITIONS: Record<string, DomainDefinition> = {
     label: "Python Compute",
     description:
       "Chạy code Python trong Docker Sandbox cách ly mạng (--network=none) để tính toán chính xác, phân tích thống kê, vẽ biểu đồ, và tạo/xuất tài liệu PDF tiếng Việt, Word (.docx), Excel (.xlsx).",
+    authType: "system",
+  },
+  web_search: {
+    register: registerWebSearchTools,
+    label: "Web Search",
+    description:
+      "Tìm kiếm thông tin thời gian thực trên Internet (Google/Web Search, tin tức mới nhất, tỷ giá, thời tiết, giá thị trường, tài liệu công khai).",
     authType: "system",
   },
   playwright: {

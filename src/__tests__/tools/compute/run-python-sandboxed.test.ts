@@ -31,12 +31,16 @@ describe("runPythonSandboxed (Docker production sandbox)", () => {
   let tmpBase: string;
   const prevArtifactsDir = process.env.ARTIFACTS_DIR;
   const prevHostDir = process.env.ARTIFACTS_HOST_DIR;
+  const prevSandboxTz = process.env.SANDBOX_TIMEZONE;
+  const prevDefaultTz = process.env.DEFAULT_TIMEZONE;
 
   beforeEach(() => {
     vi.clearAllMocks();
     tmpBase = fs.mkdtempSync(path.join(os.tmpdir(), "mcp-compute-test-"));
     process.env.ARTIFACTS_DIR = tmpBase;
     delete process.env.ARTIFACTS_HOST_DIR;
+    delete process.env.SANDBOX_TIMEZONE;
+    delete process.env.DEFAULT_TIMEZONE;
   });
 
   afterEach(() => {
@@ -44,6 +48,10 @@ describe("runPythonSandboxed (Docker production sandbox)", () => {
     else process.env.ARTIFACTS_DIR = prevArtifactsDir;
     if (prevHostDir === undefined) delete process.env.ARTIFACTS_HOST_DIR;
     else process.env.ARTIFACTS_HOST_DIR = prevHostDir;
+    if (prevSandboxTz === undefined) delete process.env.SANDBOX_TIMEZONE;
+    else process.env.SANDBOX_TIMEZONE = prevSandboxTz;
+    if (prevDefaultTz === undefined) delete process.env.DEFAULT_TIMEZONE;
+    else process.env.DEFAULT_TIMEZONE = prevDefaultTz;
     fs.rmSync(tmpBase, { recursive: true, force: true });
   });
 
@@ -73,6 +81,8 @@ describe("runPythonSandboxed (Docker production sandbox)", () => {
       "/tmp:rw,noexec,nosuid,size=64m",
       "--cpus=1.0",
       "--memory=512m",
+      "-e",
+      "TZ=Asia/Ho_Chi_Minh",
       "-e",
       "PTC_TURN_ID=turn-99",
       "-v",
@@ -336,5 +346,18 @@ describe("runPythonSandboxed (Docker production sandbox)", () => {
     const expectedTurnMount = `${path.join("/host/artifacts", "turn-ro-mount")}:/tmp/artifacts/turn-ro-mount:rw`;
     expect(spawnArgs).toContain(expectedOutputsMount);
     expect(spawnArgs).toContain(expectedTurnMount);
+  });
+
+  it("respects custom SANDBOX_TIMEZONE when configured", async () => {
+    process.env.SANDBOX_TIMEZONE = "Asia/Tokyo";
+    const child = createFakeChild();
+    mockSpawn.mockImplementationOnce(() => {
+      setImmediate(() => child.emit("close", 0));
+      return child;
+    });
+
+    await runPythonSandboxed("print('OK')");
+    const spawnArgs = mockSpawn.mock.calls[0]?.[1] as string[];
+    expect(spawnArgs).toContain("TZ=Asia/Tokyo");
   });
 });

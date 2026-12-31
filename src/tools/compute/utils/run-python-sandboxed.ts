@@ -41,11 +41,20 @@ const MAX_TIMEOUT_MS = 30_000;
 const PTC_DEFAULT_TIMEOUT_MS = 45_000;
 const PTC_MAX_TIMEOUT_MS = 60_000;
 const DEFAULT_SANDBOX_IMAGE = "mcp-python-sandbox:3.11";
+const DEFAULT_SANDBOX_TIMEZONE = "Asia/Ho_Chi_Minh";
 const SANDBOX_MEMORY_LIMIT = "512m";
 const SANDBOX_CPU_LIMIT = "1.0";
 
 function resolveSandboxImage(override?: string): string {
   return override?.trim() || process.env.PYTHON_SANDBOX_IMAGE?.trim() || DEFAULT_SANDBOX_IMAGE;
+}
+
+function resolveSandboxTimezone(): string {
+  const raw =
+    process.env.SANDBOX_TIMEZONE?.trim() ||
+    process.env.DEFAULT_TIMEZONE?.trim() ||
+    DEFAULT_SANDBOX_TIMEZONE;
+  return /^[A-Za-z0-9_+\-/]{1,64}$/.test(raw) ? raw : DEFAULT_SANDBOX_TIMEZONE;
 }
 
 function buildDockerArgs(
@@ -64,6 +73,8 @@ function buildDockerArgs(
     "/tmp:rw,noexec,nosuid,size=64m",
     `--cpus=${SANDBOX_CPU_LIMIT}`,
     `--memory=${SANDBOX_MEMORY_LIMIT}`,
+    "-e",
+    `TZ=${resolveSandboxTimezone()}`,
   ];
   const outputsHost = resolveWorkspaceOutputsHostMountPath(conversationId, turnId);
   const outputsMount = outputsHost
